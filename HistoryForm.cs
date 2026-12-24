@@ -24,7 +24,24 @@ public class HistoryForm : Form
         LoadEntries();
         Theme.Bind(this);
         Theme.Changed += OnThemeChanged;
-        FormClosed += (s, e) => Theme.Changed -= OnThemeChanged;
+        Loc.Changed += OnLanguageChanged;
+        FormClosed += (s, e) => { Theme.Changed -= OnThemeChanged; Loc.Changed -= OnLanguageChanged; };
+    }
+
+    private void OnLanguageChanged()
+    {
+        if (IsDisposed) return;
+        int row = _grid.SelectedRows.Count > 0 ? _grid.SelectedRows[0].Index : -1;
+        ColumnTitles();
+        LoadEntries();
+        if (row >= 0 && row < _grid.Rows.Count) _grid.Rows[row].Selected = true;
+    }
+
+    private void ColumnTitles()
+    {
+        _grid.Columns["Time"]!.HeaderText = Loc.T("SCANNED");
+        _grid.Columns["File"]!.HeaderText = Loc.T("FILE");
+        _grid.Columns["Verdict"]!.HeaderText = Loc.T("RESULT");
     }
 
     private void OnThemeChanged()
@@ -38,7 +55,9 @@ public class HistoryForm : Form
     private Card StatCard(string caption, string role, out Label number)
     {
         var card = new Card(new Padding(20, 16, 20, 16)) { Margin = new Padding(0, 0, 16, 0) };
-        card.Controls.Add(Theme.MakeLabel(caption, TextRole.Caps));
+        var title = Theme.MakeLabel(caption, TextRole.Caps);
+        Loc.Bind(title, caption);
+        card.Controls.Add(title);
         number = Theme.MakeLabel("0", role);
         number.Font = Theme.FontStat;
         number.Margin = new Padding(0, 4, 0, 0);
@@ -49,7 +68,7 @@ public class HistoryForm : Form
     private void BuildUi()
     {
         SuspendLayout();   // see SettingsForm: autoscale must run after children are added
-        Text = "VT Watcher - Scan History";
+        Loc.Bind(this, "VT Watcher - Scan History");
         Icon = _appIcon;
         FormBorderStyle = FormBorderStyle.Sizable;
         MaximizeBox = true;
@@ -147,9 +166,10 @@ public class HistoryForm : Form
         };
         _grid.RowTemplate.Height = (int)(Theme.FontBody.Height * 2.9);
 
-        _grid.Columns.Add("Time", "SCANNED");
-        _grid.Columns.Add("File", "FILE");
-        _grid.Columns.Add("Verdict", "RESULT");
+        _grid.Columns.Add("Time", "");
+        _grid.Columns.Add("File", "");
+        _grid.Columns.Add("Verdict", "");
+        ColumnTitles();
         _grid.Columns["Time"]!.FillWeight = 20;
         _grid.Columns["File"]!.FillWeight = 45;
         _grid.Columns["Verdict"]!.FillWeight = 35;
@@ -197,14 +217,14 @@ public class HistoryForm : Form
             FlowDirection = FlowDirection.LeftToRight,
             Margin = new Padding(0)
         };
-        var openLinkBtn = new RoundedButton { Text = "Open VirusTotal Report", Kind = ButtonKind.Primary, Margin = new Padding(0, 0, 8, 0) };
+        var openLinkBtn = new RoundedButton { Kind = ButtonKind.Primary, Margin = new Padding(0, 0, 8, 0) };
         openLinkBtn.Click += (s, e) => OpenSelectedLink();
-        var refreshBtn = new RoundedButton { Text = "Refresh", Kind = ButtonKind.Outline, Margin = new Padding(0, 0, 8, 0) };
+        var refreshBtn = new RoundedButton { Kind = ButtonKind.Outline, Margin = new Padding(0, 0, 8, 0) };
         refreshBtn.Click += (s, e) => LoadEntries();
-        var clearBtn = new RoundedButton { Text = "Clear History", Kind = ButtonKind.DangerOutline, Margin = new Padding(0) };
+        var clearBtn = new RoundedButton { Kind = ButtonKind.DangerOutline, Margin = new Padding(0) };
         clearBtn.Click += (s, e) =>
         {
-            var confirm = MessageBox.Show(this, "Clear all scan history?", "VT Watcher",
+            var confirm = MessageBox.Show(this, Loc.T("Clear all scan history?"), "VT Watcher",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (confirm == DialogResult.Yes)
             {
@@ -212,6 +232,9 @@ public class HistoryForm : Form
                 LoadEntries();
             }
         };
+        Loc.Bind(openLinkBtn, "Open VirusTotal Report");
+        Loc.Bind(refreshBtn, "Refresh");
+        Loc.Bind(clearBtn, "Clear History");
         buttonRow.Controls.Add(openLinkBtn);
         buttonRow.Controls.Add(refreshBtn);
         buttonRow.Controls.Add(clearBtn);
@@ -341,7 +364,7 @@ public class HistoryForm : Form
         }
         if (_entries.Count == 0)
         {
-            _grid.Rows.Add("", "No scans yet", "");
+            _grid.Rows.Add("", Loc.T("No scans yet"), "");
         }
         _totalNum.Text = _entries.Count.ToString();
         _cleanNum.Text = _entries.Count(e => e.ResolvedTier == VerdictTier.Clean).ToString();
@@ -357,7 +380,7 @@ public class HistoryForm : Form
         int idx = _grid.SelectedRows.Count > 0 ? _grid.SelectedRows[0].Index : -1;
         if (idx < 0 || idx >= _entries.Count)
         {
-            _detailsText.Text = "Select a scan above to see why it got its verdict (engine hits, community score, tags, YARA).";
+            _detailsText.Text = Loc.T("Select a scan above to see why it got its verdict (engine hits, community score, tags, YARA).");
             _detailsText.ForeColor = Theme.MutedForeground;
             return;
         }
@@ -367,18 +390,18 @@ public class HistoryForm : Form
         sb.AppendLine($"{e.FileName}  -  {e.VerdictText}");
         if (!e.HasTier)
         {
-            sb.Append("Scanned before verdict tiers existed: only the engine counts were recorded (no community data).");
+            sb.Append(Loc.T("Scanned before verdict tiers existed: only the engine counts were recorded (no community data)."));
             _detailsText.Text = sb.ToString();
             return;
         }
-        if (!string.IsNullOrWhiteSpace(e.ReasonSummary)) sb.AppendLine($"Why: {e.ReasonSummary}");
-        if (e.EngineHits.Count > 0)
-            sb.AppendLine("Engine hits: " + string.Join("; ", e.EngineHits.Select(h =>
-                string.IsNullOrWhiteSpace(h.Result) ? h.EngineName : $"{h.EngineName} ({h.Result})")));
-        else sb.AppendLine("Engine hits: none");
-        sb.AppendLine($"Community: score {e.Reputation}, votes {e.VotesMalicious} malicious / {e.VotesHarmless} harmless");
-        sb.Append("Tags: " + (e.Tags.Count > 0 ? string.Join(", ", e.Tags) : "none"));
-        sb.Append("   |   YARA: " + (e.YaraRuleNames.Count > 0 ? string.Join(", ", e.YaraRuleNames) : "none"));
+        sb.AppendLine(Loc.T("Why: {0}", VerdictClassifier.BuildReason(e.ResolvedTier, e.EngineHits.Select(h => h.EngineName).ToList(),
+            e.Total, e.Reputation, e.VotesMalicious, e.YaraRuleNames.Count, e.Tags)));
+        var none = Loc.T("none");
+        sb.AppendLine(Loc.T("Engine hits: {0}", e.EngineHits.Count == 0 ? none : string.Join("; ", e.EngineHits.Select(h =>
+            string.IsNullOrWhiteSpace(h.Result) ? h.EngineName : $"{h.EngineName} ({h.Result})"))));
+        sb.AppendLine(Loc.T("Community: score {0}, votes {1} malicious / {2} harmless", e.Reputation, e.VotesMalicious, e.VotesHarmless));
+        sb.Append(Loc.T("Tags: {0}", e.Tags.Count > 0 ? string.Join(", ", e.Tags) : none));
+        sb.Append("   |   " + Loc.T("YARA: {0}", e.YaraRuleNames.Count > 0 ? string.Join(", ", e.YaraRuleNames) : none));
         _detailsText.Text = sb.ToString();
     }
 }

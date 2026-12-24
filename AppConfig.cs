@@ -17,6 +17,10 @@ public class AppConfig
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public ThemeMode ThemeMode { get; set; } = ThemeMode.System;
 
+    /// <summary>UI language: System (follows Windows), English or French.</summary>
+    [JsonConverter(typeof(JsonStringEnumConverter))]
+    public AppLanguage Language { get; set; } = AppLanguage.System;
+
     private static string ConfigDir =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VTWatcherApp");
 

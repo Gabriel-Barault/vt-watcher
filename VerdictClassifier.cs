@@ -33,8 +33,6 @@ public static class VerdictClassifier
     public static Verdict Classify(ScanResult r)
     {
         var hits = r.Hits ?? new List<EngineHit>();
-        var majorNames = hits.Where(h => h.Category is "malicious" or "suspicious" && MajorVendors.Contains(h.EngineName))
-            .Select(h => h.EngineName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         int majorHits = hits.Count(h => h.Category is "malicious" or "suspicious" && MajorVendors.Contains(h.EngineName));
         int totalHits = hits.Count;
 
@@ -48,8 +46,6 @@ public static class VerdictClassifier
         // send 2+ major hits with <=9 total to Suspicious, so apply the majorHits rule explicitly.
         if (majorHits >= 2) engine = VerdictTier.Malicious;
 
-        var riskyTags = (r.Tags ?? new List<string>()).Where(t => RiskyTags.Contains(t))
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         VerdictTier community =
             // Tags never raise the tier: VT puts "obfuscated" / "detect-debug-environment" on notepad, explorer,
             // curl, the Firefox installer... They only add context to a verdict other signals already raised.
@@ -59,21 +55,38 @@ public static class VerdictClassifier
 
         var final = Max(engine, community);
 
-        // ---- reason text: only non-zero / non-default parts ----
-        var engineClause = $"{totalHits}/{r.Total} engines flagged";
-        if (majorHits > 0)
-            engineClause += $", including {majorNames.Count} major vendor{(majorNames.Count == 1 ? "" : "s")} ({string.Join(", ", majorNames)})";
-        else if (totalHits > 0)
-            engineClause += " (0 from major vendors)";
+        var reason = BuildReason(final, hits.Select(h => h.EngineName).ToList(), r.Total, r.Reputation,
+            r.VotesMalicious, r.YaraHits, r.Tags);
+        return new Verdict(final, engine, community, reason);
+    }
+
+    /// <summary>
+    /// "Why" text in the current UI language; only non-zero / non-default parts. History rebuilds it from the
+    /// stored facts, so old scans follow a language switch.
+    /// </summary>
+    public static string BuildReason(VerdictTier tier, IReadOnlyCollection<string> hitEngines, int total,
+        int reputation, int votesMalicious, int yaraHits, IEnumerable<string>? tags)
+    {
+        int n = hitEngines.Count;
+        var reason = n == 0 ? Loc.T("0/{0} engines flagged", total)
+            : Loc.N(n, "1/{0} engines flagged", "{1}/{0} engines flagged", total, n);
+        var major = hitEngines.Where(MajorVendors.Contains).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (major.Count > 0)
+            reason += Loc.N(major.Count, ", including {0} major vendor ({1})", ", including {0} major vendors ({1})",
+                major.Count, string.Join(", ", major));
+        else if (n > 0) reason += Loc.T(" (0 from major vendors)");
 
         var parts = new List<string>();
-        if (r.Reputation != 0) parts.Add($"Community score {r.Reputation}");
-        if (r.VotesMalicious > 0) parts.Add($"{r.VotesMalicious} malicious community vote{(r.VotesMalicious == 1 ? "" : "s")}");
-        if (r.YaraHits > 0) parts.Add($"{r.YaraHits} crowdsourced YARA match{(r.YaraHits == 1 ? "" : "es")}");
-        if (final != VerdictTier.Clean && riskyTags.Count > 0) parts.Add($"{riskyTags.Count} cautionary tag{(riskyTags.Count == 1 ? "" : "s")} ({string.Join(", ", riskyTags)})");
+        if (reputation != 0) parts.Add(Loc.T("Community score {0}", reputation));
+        if (votesMalicious > 0)
+            parts.Add(Loc.N(votesMalicious, "{0} malicious community vote", "{0} malicious community votes", votesMalicious));
+        if (yaraHits > 0)
+            parts.Add(Loc.N(yaraHits, "{0} crowdsourced YARA match", "{0} crowdsourced YARA matches", yaraHits));
+        var risky = (tags ?? Array.Empty<string>()).Where(RiskyTags.Contains).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (tier != VerdictTier.Clean && risky.Count > 0)
+            parts.Add(Loc.N(risky.Count, "{0} cautionary tag ({1})", "{0} cautionary tags ({1})", risky.Count, string.Join(", ", risky)));
 
-        var reason = parts.Count == 0 ? engineClause : engineClause + ". " + string.Join(", ", parts);
-        return new Verdict(final, engine, community, reason);
+        return parts.Count == 0 ? reason : reason + ". " + string.Join(", ", parts);
     }
 
     /// <summary>Resolves a stored tier string; empty/unknown -> null so callers fall back to legacy Status.</summary>

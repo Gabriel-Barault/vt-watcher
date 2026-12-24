@@ -24,15 +24,25 @@ public class TrayAppContext : ApplicationContext
         _appIcon = LoadEmbeddedIcon();
         _config = AppConfig.Load();
         Theme.SetMode(_config.ThemeMode);
+        Loc.SetMode(_config.Language);
 
         RegisterStartup();
 
         var menu = new ContextMenuStrip();
-        menu.Items.Add("Settings...", null, (s, e) => OpenSettings());
-        menu.Items.Add("Scan History...", null, (s, e) => OpenHistory());
-        menu.Items.Add("Open Log", null, (s, e) => OpenLog());
+        var miSettings = menu.Items.Add("", null, (s, e) => OpenSettings());
+        var miHistory = menu.Items.Add("", null, (s, e) => OpenHistory());
+        var miLog = menu.Items.Add("", null, (s, e) => OpenLog());
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Exit", null, (s, e) => ExitApp());
+        var miExit = menu.Items.Add("", null, (s, e) => ExitApp());
+        void MenuText()
+        {
+            miSettings.Text = Loc.T("Settings...");
+            miHistory.Text = Loc.T("Scan History...");
+            miLog.Text = Loc.T("Open Log");
+            miExit.Text = Loc.T("Exit");
+        }
+        MenuText();
+        Loc.Changed += MenuText;
         menu.ShowImageMargin = false;
         ThemedMenuRenderer.Apply(menu);
         Theme.Changed += () => ThemedMenuRenderer.Apply(menu);
@@ -85,7 +95,7 @@ public class TrayAppContext : ApplicationContext
         {
             _config = AppConfig.Load();
             _watcher.UpdateConfig(_config);
-            ShowBalloon("VT Watcher", "Settings saved. Watching is active.");
+            ShowBalloon("VT Watcher", Loc.T("Settings saved. Watching is active."));
         };
         _settingsForm.Show();
     }
@@ -152,16 +162,16 @@ public class TrayAppContext : ApplicationContext
         switch (verdict.Tier)
         {
             case VerdictTier.Malicious:
-                ShowBalloon($"DANGER: {fileName}", $"{reason}. DO NOT RUN IT.", ToastKind.Malicious);
+                ShowBalloon(Loc.T("DANGER: {0}", fileName), Loc.T("DO NOT RUN IT. {0}.", reason), ToastKind.Malicious);
                 break;
             case VerdictTier.Suspicious:
-                ShowBalloon($"Review recommended: {fileName}", $"{reason}. Worth a manual look before running.", ToastKind.Suspicious);
+                ShowBalloon(Loc.T("Review recommended: {0}", fileName), Loc.T("{0}. Worth a manual look before running.", reason), ToastKind.Suspicious);
                 break;
             case VerdictTier.LowConfidence:
-                ShowBalloon($"Low-confidence flag: {fileName}", $"{reason}. Likely a false positive, but you can review the report.", ToastKind.LowConfidence);
+                ShowBalloon(Loc.T("Low-confidence flag: {0}", fileName), Loc.T("{0}. Likely a false positive, but you can review the report.", reason), ToastKind.LowConfidence);
                 break;
             default:
-                ShowBalloon($"Clean: {fileName}", $"{reason}.", ToastKind.Clean);
+                ShowBalloon(Loc.T("Clean: {0}", fileName), $"{reason}.", ToastKind.Clean);
                 break;
         }
     }
@@ -169,24 +179,24 @@ public class TrayAppContext : ApplicationContext
     private void OnScanSkippedNoKey(string fileName)
     {
         HistoryStore.Add(new HistoryEntry { Timestamp = DateTime.Now, FileName = fileName, Status = "NoKey" });
-        ShowBalloon("VT Watcher not configured",
-            "Add your VirusTotal API key in Settings to scan downloaded files.",
+        ShowBalloon(Loc.T("VT Watcher not configured"),
+            Loc.T("Add your VirusTotal API key in Settings to scan downloaded files."),
             ToastKind.NotScanned);
     }
 
     private void OnScanTooLarge(string fileName)
     {
         HistoryStore.Add(new HistoryEntry { Timestamp = DateTime.Now, FileName = fileName, Status = "TooLarge" });
-        ShowBalloon($"Can't auto-scan {fileName}",
-            "File exceeds the 32MB free API limit. Scan it manually at virustotal.com.",
+        ShowBalloon(Loc.T("Can't auto-scan {0}", fileName),
+            Loc.T("File exceeds the 32MB free API limit. Scan it manually at virustotal.com."),
             ToastKind.NotScanned);
     }
 
     private void OnScanPending(string fileName)
     {
         HistoryStore.Add(new HistoryEntry { Timestamp = DateTime.Now, FileName = fileName, Status = "Pending" });
-        ShowBalloon($"{fileName} scan pending",
-            "VirusTotal is still analyzing it. Check back on the site.",
+        ShowBalloon(Loc.T("{0} scan pending", fileName),
+            Loc.T("VirusTotal is still analyzing it. Check back on the site."),
             ToastKind.Info);
     }
 

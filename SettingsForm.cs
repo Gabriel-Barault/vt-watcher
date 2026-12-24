@@ -13,6 +13,7 @@ public class SettingsForm : Form
     private ThemedCheckBox _extMsi = null!;
     private StatusBadge _statusBadge = null!;
     private readonly Dictionary<ThemeMode, RoundedButton> _themeButtons = new();
+    private readonly Dictionary<AppLanguage, RoundedButton> _languageButtons = new();
 
     public SettingsForm(AppConfig config, Icon appIcon)
     {
@@ -28,7 +29,7 @@ public class SettingsForm : Form
         // Designer pattern: scaling must run AFTER all children exist, so suspend layout while building
         // and resume at the end (setting AutoScaleMode on a live form scales the still-empty form only).
         SuspendLayout();
-        Text = "VT Watcher - Settings";
+        Loc.Bind(this, "VT Watcher - Settings");
         Icon = _appIcon;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
@@ -82,16 +83,17 @@ public class SettingsForm : Form
 
         var step1 = new LinkLabel
         {
-            Text = "1.  Create a free VirusTotal account",
             AutoSize = true,
             Margin = new Padding(0, 8, 0, 4),
             Font = Theme.FontBody,
             LinkBehavior = LinkBehavior.HoverUnderline
         };
         step1.LinkClicked += (s, e) => OpenUrl("https://www.virustotal.com/gui/join-us");
+        Loc.Bind(step1, "1.  Create a free VirusTotal account");
         keyCard.Controls.Add(step1);
 
-        var step2 = Theme.MakeLabel("2.  Open your profile menu (top-right), choose \"API Key\", copy it and paste it below:", TextRole.Muted);
+        var step2 = Theme.MakeLabel("", TextRole.Muted);
+        Loc.Bind(step2, "2.  Open your profile menu (top-right), choose \"API Key\", copy it and paste it below:");
         step2.Margin = new Padding(0, 0, 0, 12);
         keyCard.Controls.Add(step2);
 
@@ -99,7 +101,8 @@ public class SettingsForm : Form
         _apiKeyBox.Box.UseSystemPasswordChar = true;
         keyCard.Controls.Add(_apiKeyBox);
 
-        var showKey = new ThemedCheckBox { Text = "Show key", Margin = new Padding(0) };
+        var showKey = new ThemedCheckBox { Margin = new Padding(0) };
+        Loc.Bind(showKey, "Show key");
         showKey.CheckedChanged += (s, e) => _apiKeyBox.Box.UseSystemPasswordChar = !showKey.Checked;
         keyCard.Controls.Add(showKey);
         root.Controls.Add(keyCard);
@@ -108,7 +111,8 @@ public class SettingsForm : Form
         var watchCard = new Card { Margin = new Padding(0, 0, 0, 12) };
         watchCard.Controls.Add(Section("Monitoring"));
 
-        var folderCaption = Theme.MakeLabel("Folder to watch", TextRole.Caps);
+        var folderCaption = Theme.MakeLabel("", TextRole.Caps);
+        Loc.Bind(folderCaption, "Folder to watch");
         folderCaption.Margin = new Padding(0, 12, 0, 8);
         watchCard.Controls.Add(folderCaption);
 
@@ -127,8 +131,9 @@ public class SettingsForm : Form
         _folderBox.Box.ReadOnly = true;
         var browseBtn = new RoundedButton
         {
-            Text = "Browse...", Kind = ButtonKind.Outline, Margin = new Padding(0), Anchor = AnchorStyles.Left
+            Kind = ButtonKind.Outline, Margin = new Padding(0), Anchor = AnchorStyles.Left
         };
+        Loc.Bind(browseBtn, "Browse...");
         browseBtn.Click += (s, e) =>
         {
             using var dlg = new FolderBrowserDialog { SelectedPath = _folderBox.Text };
@@ -141,65 +146,37 @@ public class SettingsForm : Form
 
         _subfoldersCheck = new ThemedCheckBox
         {
-            Text = "Include subfolders (catches exes extracted from zip files)",
             Margin = new Padding(0, 0, 0, 12)
         };
+        Loc.Bind(_subfoldersCheck, "Include subfolders (catches exes extracted from zip files)");
         watchCard.Controls.Add(_subfoldersCheck);
 
-        var typesCaption = Theme.MakeLabel("File types to scan", TextRole.Caps);
+        var typesCaption = Theme.MakeLabel("", TextRole.Caps);
+        Loc.Bind(typesCaption, "File types to scan");
         typesCaption.Margin = new Padding(0, 0, 0, 8);
         watchCard.Controls.Add(typesCaption);
 
         _extExe = new ThemedCheckBox
         {
-            Text = ".exe  (programs, always scanned)", Checked = true, Enabled = false,
+            Checked = true, Enabled = false,
             Margin = new Padding(0, 0, 0, 8)
         };
+        Loc.Bind(_extExe, ".exe  (programs, always scanned)");
         watchCard.Controls.Add(_extExe);
-        _extMsi = new ThemedCheckBox { Text = ".msi  (installers)", Margin = new Padding(0) };
+        _extMsi = new ThemedCheckBox { Margin = new Padding(0) };
+        Loc.Bind(_extMsi, ".msi  (installers)");
         watchCard.Controls.Add(_extMsi);
         root.Controls.Add(watchCard);
 
         // ---------- Card 3: appearance ----------
         var themeCard = new Card { Margin = new Padding(0, 0, 0, 16) };
-        var themeRow = new TableLayoutPanel
-        {
-            ColumnCount = 2, RowCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Dock = DockStyle.Fill, Margin = new Padding(0)
-        };
-        themeRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        themeRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-
-        var themeText = new TableLayoutPanel
-        {
-            ColumnCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Anchor = AnchorStyles.Left, Margin = new Padding(0)
-        };
-        themeText.Controls.Add(Section("Appearance"));
-        var themeHelp = Theme.MakeLabel("System follows your Windows app mode.", TextRole.Muted);
-        themeHelp.Margin = new Padding(0, 4, 0, 0);
-        themeText.Controls.Add(themeHelp);
-        themeRow.Controls.Add(themeText, 0, 0);
-
-        var segRow = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            WrapContents = false,
-            FlowDirection = FlowDirection.LeftToRight,
-            Anchor = AnchorStyles.Right,
-            Margin = new Padding(0)
-        };
-        foreach (var mode in new[] { ThemeMode.System, ThemeMode.Light, ThemeMode.Dark })
-        {
-            var b = new RoundedButton { Text = mode.ToString(), Kind = ButtonKind.Outline, Margin = new Padding(8, 0, 0, 0) };
-            var m = mode;
-            b.Click += (s, e) => ChooseTheme(m);
-            _themeButtons[mode] = b;
-            segRow.Controls.Add(b);
-        }
-        themeRow.Controls.Add(segRow, 1, 0);
-        themeCard.Controls.Add(themeRow);
+        themeCard.Controls.Add(ChoiceRow("Appearance", "System follows your Windows app mode.", _themeButtons,
+            new[] { (ThemeMode.System, "System"), (ThemeMode.Light, "Light"), (ThemeMode.Dark, "Dark") }, ChooseTheme));
+        var languageRow = ChoiceRow("Language", "System follows your Windows language.", _languageButtons,
+            // Language names stay in their own language so anyone can find theirs.
+            new[] { (AppLanguage.System, "System"), (AppLanguage.English, "English"), (AppLanguage.French, "Français") }, ChooseLanguage);
+        languageRow.Margin = new Padding(0, 16, 0, 0);
+        themeCard.Controls.Add(languageRow);
         root.Controls.Add(themeCard);
 
         // ---------- Footer: status + actions ----------
@@ -228,11 +205,14 @@ public class SettingsForm : Form
             Margin = new Padding(0),
             Anchor = AnchorStyles.Right
         };
-        var testBtn = new RoundedButton { Text = "Test Notification", Kind = ButtonKind.Outline, Margin = new Padding(0, 0, 8, 0) };
+        var testBtn = new RoundedButton { Kind = ButtonKind.Outline, Margin = new Padding(0, 0, 8, 0) };
+        Loc.Bind(testBtn, "Test Notification");
         testBtn.Click += (s, e) => TestNotification();
-        var cancelBtn = new RoundedButton { Text = "Cancel", Kind = ButtonKind.Outline, Margin = new Padding(0, 0, 8, 0) };
+        var cancelBtn = new RoundedButton { Kind = ButtonKind.Outline, Margin = new Padding(0, 0, 8, 0) };
+        Loc.Bind(cancelBtn, "Cancel");
         cancelBtn.Click += (s, e) => Close();
-        var saveBtn = new RoundedButton { Text = "Save", Kind = ButtonKind.Primary, Margin = new Padding(0) };
+        var saveBtn = new RoundedButton { Kind = ButtonKind.Primary, Margin = new Padding(0) };
+        Loc.Bind(saveBtn, "Save");
         saveBtn.Click += (s, e) => SaveAndClose();
         actions.Controls.Add(testBtn);
         actions.Controls.Add(cancelBtn);
@@ -244,7 +224,7 @@ public class SettingsForm : Form
         ResumeLayout(false);
         PerformLayout();
 
-        Load += (s, e) =>
+        void Fit()
         {
             var cards = root.GetPreferredSize(Size.Empty);
             var foot = footer.GetPreferredSize(Size.Empty);
@@ -259,12 +239,59 @@ public class SettingsForm : Form
             }
             ClientSize = new Size(Math.Min(width, area.Width - (Width - ClientSize.Width)), height);
             CenterToScreen();   // StartPosition centered the pre-resize size; re-center now that the real height is known
+        }
+        Load += (s, e) => Fit();
+
+        void LanguageChanged() { UpdateStatus(); if (IsHandleCreated) Fit(); }   // text lengths differ
+        Loc.Changed += LanguageChanged;
+        FormClosed += (s, e) => Loc.Changed -= LanguageChanged;
+    }
+
+    /// <summary>Title + help text on the left, a segmented selector on the right.</summary>
+    private static TableLayoutPanel ChoiceRow<T>(string title, string help, Dictionary<T, RoundedButton> buttons,
+        (T Value, string Text)[] options, Action<T> choose) where T : notnull
+    {
+        var row = new TableLayoutPanel
+        {
+            ColumnCount = 2, RowCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Fill, Margin = new Padding(0)
         };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        var text = new TableLayoutPanel
+        {
+            ColumnCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Anchor = AnchorStyles.Left, Margin = new Padding(0)
+        };
+        text.Controls.Add(Section(title));
+        var helpLabel = Theme.MakeLabel(help, TextRole.Muted);
+        helpLabel.Margin = new Padding(0, 4, 0, 0);
+        Loc.Bind(helpLabel, help);
+        text.Controls.Add(helpLabel);
+        row.Controls.Add(text, 0, 0);
+
+        var segments = new FlowLayoutPanel
+        {
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false,
+            FlowDirection = FlowDirection.LeftToRight, Anchor = AnchorStyles.Right, Margin = new Padding(0)
+        };
+        foreach (var (value, label) in options)
+        {
+            var b = new RoundedButton { Kind = ButtonKind.Outline, Margin = new Padding(8, 0, 0, 0) };
+            Loc.Bind(b, label);
+            b.Click += (s, e) => choose(value);
+            buttons[value] = b;
+            segments.Controls.Add(b);
+        }
+        row.Controls.Add(segments, 1, 0);
+        return row;
     }
 
     private static Label Section(string text)
     {
         var l = Theme.MakeLabel(text, TextRole.Section);
+        Loc.Bind(l, text);
         return l;
     }
 
@@ -276,9 +303,21 @@ public class SettingsForm : Form
         UpdateThemeButtons();
     }
 
+    private void ChooseLanguage(AppLanguage language)
+    {
+        _config.Language = language;
+        try { _config.Save(); } catch { /* non-fatal: still applies for this session */ }
+        Loc.SetMode(language);
+        UpdateThemeButtons();
+    }
+
+    private void UpdateStatus() => _statusBadge.SetState(_config.HasApiKey(),
+        Loc.T(_config.HasApiKey() ? "Active and scanning" : "Not configured - scanning paused"));
+
     private void UpdateThemeButtons()
     {
         foreach (var (mode, btn) in _themeButtons) btn.Selected = mode == Theme.Mode;
+        foreach (var (language, btn) in _languageButtons) btn.Selected = language == Loc.Mode;
     }
 
     private void LoadFromConfig()
@@ -287,9 +326,7 @@ public class SettingsForm : Form
         _folderBox.Text = _config.WatchFolder;
         _subfoldersCheck.Checked = _config.IncludeSubfolders;
         _extMsi.Checked = _config.Extensions.Contains(".msi");
-        _statusBadge.SetState(_config.HasApiKey(), _config.HasApiKey()
-            ? "Active and scanning"
-            : "Not configured - scanning paused");
+        UpdateStatus();
         UpdateThemeButtons();
     }
 
@@ -297,8 +334,8 @@ public class SettingsForm : Form
     {
         if (string.IsNullOrWhiteSpace(_apiKeyBox.Text))
         {
-            MessageBox.Show(this, "Please paste your VirusTotal API key before saving.",
-                "API key required", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, Loc.T("Please paste your VirusTotal API key before saving."),
+                Loc.T("API key required"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
@@ -317,7 +354,7 @@ public class SettingsForm : Form
 
     private void TestNotification()
     {
-        TrayAppContext.ShowBalloon("VT Watcher test", "If you can see this, notifications are working.");
+        TrayAppContext.ShowBalloon(Loc.T("VT Watcher test"), Loc.T("If you can see this, notifications are working."));
     }
 
     private static void OpenUrl(string url)

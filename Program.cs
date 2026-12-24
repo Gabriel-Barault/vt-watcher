@@ -15,10 +15,12 @@ internal static class Program
             HandleCrash(e.ExceptionObject as Exception ?? new Exception("Unknown fatal error"));
         AppDomain.CurrentDomain.ProcessExit += (s, e) => HideTrayIcon();
 
+        Loc.SetMode(AppConfig.Load().Language);
+
         using var mutex = new Mutex(true, "VTWatcherApp_SingleInstance", out bool createdNew);
         if (!createdNew)
         {
-            MessageBox.Show("VT Watcher is already running (check your system tray).",
+            MessageBox.Show(Loc.T("VT Watcher is already running (check your system tray)."),
                 "VT Watcher", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
@@ -41,7 +43,7 @@ internal static class Program
         Logger.Log($"UNHANDLED EXCEPTION: {ex}");
         HideTrayIcon();
         MessageBox.Show(
-            $"VT Watcher hit an unexpected error and recovered:\n\n{ex.Message}\n\nDetails were saved to the log file.",
-            "VT Watcher - Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            Loc.T("VT Watcher hit an unexpected error and recovered:\n\n{0}\n\nDetails were saved to the log file.", ex.Message),
+            Loc.T("VT Watcher - Error"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 }

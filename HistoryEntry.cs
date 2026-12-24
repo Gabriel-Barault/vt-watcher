@@ -64,21 +64,21 @@ public class HistoryEntry
             {
                 switch (ResolvedTier)
                 {
-                    case VerdictTier.Clean: return $"Clean ({hits}/{Total})";
-                    case VerdictTier.LowConfidence: return $"Low confidence ({hits}/{Total})";
-                    case VerdictTier.Suspicious: return $"Review recommended ({hits}/{Total})";
-                    case VerdictTier.Malicious: return $"DANGER ({hits}/{Total})";
+                    case VerdictTier.Clean: return Loc.T("Clean ({0}/{1})", hits, Total);
+                    case VerdictTier.LowConfidence: return Loc.T("Low confidence ({0}/{1})", hits, Total);
+                    case VerdictTier.Suspicious: return Loc.T("Review recommended ({0}/{1})", hits, Total);
+                    case VerdictTier.Malicious: return Loc.T("DANGER ({0}/{1})", hits, Total);
                 }
             }
             return Status switch
             {
-                "Clean" => $"Clean (0/{Total})",
-                "Malicious" => $"DANGER ({Malicious}/{Total})",
-                "TooLarge" => "Too large to scan",
-                "Pending" => "Scan pending",
-                "NoKey" => "Skipped (no API key)",
-                "Error" => "Error",
-                "" => "Unknown",
+                "Clean" => Loc.T("Clean ({0}/{1})", 0, Total),
+                "Malicious" => Loc.T("DANGER ({0}/{1})", Malicious, Total),
+                "TooLarge" => Loc.T("Too large to scan"),
+                "Pending" => Loc.T("Scan pending"),
+                "NoKey" => Loc.T("Skipped (no API key)"),
+                "Error" => Loc.T("Error"),
+                "" => Loc.T("Unknown"),
                 _ => Status
             };
         }

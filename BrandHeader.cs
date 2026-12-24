@@ -39,12 +39,14 @@ public class BrandHeader : TableLayoutPanel, IThemed
         };
         var titleLabel = Theme.MakeLabel(title);
         titleLabel.Font = Theme.FontBrand;
+        Loc.Bind(titleLabel, title);
         textStack.Controls.Add(titleLabel);
 
         if (!string.IsNullOrEmpty(subtitle))
         {
             var sub = Theme.MakeLabel(subtitle, TextRole.Muted);
             sub.Margin = new Padding(0, 2, 0, 0);
+            Loc.Bind(sub, subtitle);
             textStack.Controls.Add(sub);
         }
         Controls.Add(textStack, 1, 0);
