@@ -26,6 +26,8 @@ SetupIconFile=..\app.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
 WizardStyle=modern
+; Default is 120%, which ran behind the taskbar on a small screen at 250% scaling.
+WizardSizePercent=100
 Compression=lzma2
 SolidCompression=yes
 ; The app has no window to close while it sits in the tray, so StopApp below handles it.
