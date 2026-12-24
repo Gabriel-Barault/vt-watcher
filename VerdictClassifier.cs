@@ -51,11 +51,10 @@ public static class VerdictClassifier
         var riskyTags = (r.Tags ?? new List<string>()).Where(t => RiskyTags.Contains(t))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         VerdictTier community =
-            // NOTE: spec section 6 also lists "riskyTagCount >= 3" as a Malicious floor, but that makes its own
-            // worked example (Argus: rep -10, 1 YARA, 3 risky tags) come out Malicious instead of Suspicious.
-            // Capability tags alone are weak evidence, so they only ever floor to Suspicious here.
+            // Tags never raise the tier: VT puts "obfuscated" / "detect-debug-environment" on notepad, explorer,
+            // curl, the Firefox installer... They only add context to a verdict other signals already raised.
             r.Reputation <= -20 || r.VotesMalicious >= 3 || r.YaraHits >= 2 ? VerdictTier.Malicious :
-            r.Reputation < 0 || r.VotesMalicious >= 1 || r.YaraHits >= 1 || riskyTags.Count >= 1 ? VerdictTier.Suspicious :
+            r.Reputation < 0 || r.VotesMalicious >= 1 || r.YaraHits >= 1 ? VerdictTier.Suspicious :
             VerdictTier.Clean;
 
         var final = Max(engine, community);
@@ -71,7 +70,7 @@ public static class VerdictClassifier
         if (r.Reputation != 0) parts.Add($"Community score {r.Reputation}");
         if (r.VotesMalicious > 0) parts.Add($"{r.VotesMalicious} malicious community vote{(r.VotesMalicious == 1 ? "" : "s")}");
         if (r.YaraHits > 0) parts.Add($"{r.YaraHits} crowdsourced YARA match{(r.YaraHits == 1 ? "" : "es")}");
-        if (riskyTags.Count > 0) parts.Add($"{riskyTags.Count} cautionary tag{(riskyTags.Count == 1 ? "" : "s")} ({string.Join(", ", riskyTags)})");
+        if (final != VerdictTier.Clean && riskyTags.Count > 0) parts.Add($"{riskyTags.Count} cautionary tag{(riskyTags.Count == 1 ? "" : "s")} ({string.Join(", ", riskyTags)})");
 
         var reason = parts.Count == 0 ? engineClause : engineClause + ". " + string.Join(", ", parts);
         return new Verdict(final, engine, community, reason);
