@@ -11,6 +11,7 @@ public class TrayAppContext : ApplicationContext
     private readonly FileWatcherService _watcher;
     private SettingsForm? _settingsForm;
     private HistoryForm? _historyForm;
+    private static ToastQueue? _toasts;
     private readonly Control _ui = new();   // marshals watcher events onto the UI thread
 
     // Exposed so Program.cs can force-hide the icon from any exit path
@@ -44,11 +45,12 @@ public class TrayAppContext : ApplicationContext
             ContextMenuStrip = menu
         };
         ActiveTrayIcon = _trayIcon;
+        _toasts = new ToastQueue(_trayIcon);
         _trayIcon.DoubleClick += (s, e) => OpenSettings();
 
         _watcher = new FileWatcherService(_config);
-        // The watcher raises these on thread-pool threads, which have no message loop: ShowBalloon's
-        // cleanup Timer would never tick there and every toast would leave a stray tray icon.
+        // The watcher raises these on thread-pool threads, but the tray icon and its toasts
+        // belong to the UI thread.
         _ = _ui.Handle;   // create the handle on this (UI) thread
         _watcher.ScanCompleted += (f, r) => OnUi(() => OnScanCompleted(f, r));
         _watcher.ScanSkippedNoKey += f => OnUi(() => OnScanSkippedNoKey(f));
@@ -83,7 +85,7 @@ public class TrayAppContext : ApplicationContext
         {
             _config = AppConfig.Load();
             _watcher.UpdateConfig(_config);
-            ShowBalloon("VT Watcher", "Settings saved. Watching is active.", _appIcon);
+            ShowBalloon("VT Watcher", "Settings saved. Watching is active.");
         };
         _settingsForm.Show();
     }
@@ -150,16 +152,16 @@ public class TrayAppContext : ApplicationContext
         switch (verdict.Tier)
         {
             case VerdictTier.Malicious:
-                ShowBalloon($"DANGER: {fileName}", $"{reason}. DO NOT RUN IT.", _appIcon, ToolTipIcon.Warning);
+                ShowBalloon($"DANGER: {fileName}", $"{reason}. DO NOT RUN IT.", ToolTipIcon.Warning);
                 break;
             case VerdictTier.Suspicious:
-                ShowBalloon($"Review recommended: {fileName}", $"{reason}. Worth a manual look before running.", _appIcon, ToolTipIcon.Warning);
+                ShowBalloon($"Review recommended: {fileName}", $"{reason}. Worth a manual look before running.", ToolTipIcon.Warning);
                 break;
             case VerdictTier.LowConfidence:
-                ShowBalloon($"Low-confidence flag: {fileName}", $"{reason}. Likely a false positive, but you can review the report.", _appIcon, ToolTipIcon.Info);
+                ShowBalloon($"Low-confidence flag: {fileName}", $"{reason}. Likely a false positive, but you can review the report.", ToolTipIcon.Info);
                 break;
             default:
-                ShowBalloon($"Clean: {fileName}", $"{reason}.", _appIcon, ToolTipIcon.Info);
+                ShowBalloon($"Clean: {fileName}", $"{reason}.", ToolTipIcon.Info);
                 break;
         }
     }
@@ -169,7 +171,7 @@ public class TrayAppContext : ApplicationContext
         HistoryStore.Add(new HistoryEntry { Timestamp = DateTime.Now, FileName = fileName, Status = "NoKey" });
         ShowBalloon("VT Watcher not configured",
             "Add your VirusTotal API key in Settings to scan downloaded files.",
-            _appIcon, ToolTipIcon.Warning);
+            ToolTipIcon.Warning);
     }
 
     private void OnScanTooLarge(string fileName)
@@ -177,7 +179,7 @@ public class TrayAppContext : ApplicationContext
         HistoryStore.Add(new HistoryEntry { Timestamp = DateTime.Now, FileName = fileName, Status = "TooLarge" });
         ShowBalloon($"Can't auto-scan {fileName}",
             "File exceeds the 32MB free API limit. Scan it manually at virustotal.com.",
-            _appIcon, ToolTipIcon.Warning);
+            ToolTipIcon.Warning);
     }
 
     private void OnScanPending(string fileName)
@@ -185,35 +187,12 @@ public class TrayAppContext : ApplicationContext
         HistoryStore.Add(new HistoryEntry { Timestamp = DateTime.Now, FileName = fileName, Status = "Pending" });
         ShowBalloon($"{fileName} scan pending",
             "VirusTotal is still analyzing it. Check back on the site.",
-            _appIcon, ToolTipIcon.Info);
+            ToolTipIcon.Info);
     }
 
-    public static void ShowBalloon(string title, string text, Icon icon, ToolTipIcon tipIcon = ToolTipIcon.Info)
-    {
-        var tip = new NotifyIcon { Icon = icon };
-        tip.BalloonTipTitle = title;
-        tip.BalloonTipText = text;
-        tip.BalloonTipIcon = tipIcon;
-        tip.Visible = true;
-        tip.ShowBalloonTip(8000);
-
-        var hideTimer = new System.Windows.Forms.Timer { Interval = 9000 };
-        hideTimer.Tick += (s, e) =>
-        {
-            try
-            {
-                tip.Visible = false;
-                tip.Dispose();
-            }
-            catch { /* already disposed, ignore */ }
-            finally
-            {
-                hideTimer.Stop();
-                hideTimer.Dispose();
-            }
-        };
-        hideTimer.Start();
-    }
+    /// <summary>Toasts come from the one permanent tray icon (a NotifyIcon per toast showed up as extra icons).</summary>
+    public static void ShowBalloon(string title, string text, ToolTipIcon tipIcon = ToolTipIcon.Info) =>
+        _toasts?.Show(title, text, tipIcon);
 
     private static Icon LoadEmbeddedIcon()
     {

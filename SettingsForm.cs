@@ -317,7 +317,7 @@ public class SettingsForm : Form
 
     private void TestNotification()
     {
-        TrayAppContext.ShowBalloon("VT Watcher test", "If you can see this, notifications are working.", _appIcon);
+        TrayAppContext.ShowBalloon("VT Watcher test", "If you can see this, notifications are working.");
     }
 
     private static void OpenUrl(string url)
