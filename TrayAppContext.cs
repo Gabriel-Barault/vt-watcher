@@ -11,6 +11,7 @@ public class TrayAppContext : ApplicationContext
     private readonly FileWatcherService _watcher;
     private SettingsForm? _settingsForm;
     private HistoryForm? _historyForm;
+    private readonly Control _ui = new();   // marshals watcher events onto the UI thread
 
     // Exposed so Program.cs can force-hide the icon from any exit path
     // (normal exit, a caught crash, or AppDomain.ProcessExit), reducing the
@@ -46,16 +47,25 @@ public class TrayAppContext : ApplicationContext
         _trayIcon.DoubleClick += (s, e) => OpenSettings();
 
         _watcher = new FileWatcherService(_config);
-        _watcher.ScanCompleted += OnScanCompleted;
-        _watcher.ScanSkippedNoKey += OnScanSkippedNoKey;
-        _watcher.ScanTooLarge += OnScanTooLarge;
-        _watcher.ScanPending += OnScanPending;
+        // The watcher raises these on thread-pool threads, which have no message loop: ShowBalloon's
+        // cleanup Timer would never tick there and every toast would leave a stray tray icon.
+        _ = _ui.Handle;   // create the handle on this (UI) thread
+        _watcher.ScanCompleted += (f, r) => OnUi(() => OnScanCompleted(f, r));
+        _watcher.ScanSkippedNoKey += f => OnUi(() => OnScanSkippedNoKey(f));
+        _watcher.ScanTooLarge += f => OnUi(() => OnScanTooLarge(f));
+        _watcher.ScanPending += f => OnUi(() => OnScanPending(f));
         _watcher.Start();
 
         if (!_config.HasApiKey())
         {
             OpenSettings();
         }
+    }
+
+    private void OnUi(Action action)
+    {
+        try { _ui.BeginInvoke(action); }
+        catch (InvalidOperationException) { /* shutting down */ }
     }
 
     private void OpenSettings()
