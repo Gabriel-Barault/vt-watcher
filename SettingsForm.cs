@@ -51,27 +51,30 @@ public class SettingsForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 2,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink
+            RowCount = 3
         };
         outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        // Header and footer stay pinned; only the cards scroll, so Save is reachable on any screen height.
         outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        outer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         Controls.Add(outer);
 
-        outer.Controls.Add(new BrandHeader(_appIcon, "VT Watcher", "Automatic VirusTotal scanning"));
+        var header = new BrandHeader(_appIcon, "VT Watcher", "Automatic VirusTotal scanning") { Margin = new Padding(0) };
+        outer.Controls.Add(header, 0, 0);
 
         var root = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill,
+            Dock = DockStyle.Top,
             ColumnCount = 1,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(20, 16, 20, 20)
+            Padding = new Padding(20, 16, 20, 0)
         };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        outer.Controls.Add(root);
+        var scroll = new ScrollPanel { Dock = DockStyle.Fill, Margin = new Padding(0) };
+        scroll.Controls.Add(root);
+        outer.Controls.Add(scroll, 0, 1);
 
         // ---------- Card 1: API key ----------
         var keyCard = new Card { Margin = new Padding(0, 0, 0, 12) };
@@ -207,6 +210,7 @@ public class SettingsForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Dock = DockStyle.Fill,
+            Padding = new Padding(20, 12, 20, 16),
             Margin = new Padding(0)
         };
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -234,7 +238,7 @@ public class SettingsForm : Form
         actions.Controls.Add(cancelBtn);
         actions.Controls.Add(saveBtn);
         footer.Controls.Add(actions, 1, 0);
-        root.Controls.Add(footer);
+        outer.Controls.Add(footer, 0, 2);
 
         AcceptButton = saveBtn;
         ResumeLayout(false);
@@ -242,8 +246,18 @@ public class SettingsForm : Form
 
         Load += (s, e) =>
         {
-            var preferred = outer.GetPreferredSize(Size.Empty);
-            ClientSize = new Size(Math.Max(preferred.Width, MinimumSize.Width), preferred.Height);
+            var cards = root.GetPreferredSize(Size.Empty);
+            var foot = footer.GetPreferredSize(Size.Empty);
+            int width = Math.Max(Math.Max(cards.Width, foot.Width), MinimumSize.Width);
+            int height = header.GetPreferredSize(Size.Empty).Height + cards.Height + foot.Height;
+            var area = Screen.FromControl(this).WorkingArea;
+            int maxHeight = area.Height - (Height - ClientSize.Height);
+            if (height > maxHeight)
+            {
+                height = maxHeight;
+                width += SystemInformation.GetVerticalScrollBarWidthForDpi(DeviceDpi);
+            }
+            ClientSize = new Size(Math.Min(width, area.Width - (Width - ClientSize.Width)), height);
             CenterToScreen();   // StartPosition centered the pre-resize size; re-center now that the real height is known
         };
     }

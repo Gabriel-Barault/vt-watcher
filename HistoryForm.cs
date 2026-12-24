@@ -61,6 +61,15 @@ public class HistoryForm : Form
         ClientSize = new Size(980, 620);
         MinimumSize = new Size(700, 480);
 
+        // The DPI-scaled default size can exceed the screen, which put the buttons behind the taskbar.
+        Load += (s, e) =>
+        {
+            var area = Screen.FromControl(this).WorkingArea.Size;
+            MinimumSize = new Size(Math.Min(MinimumSize.Width, area.Width), Math.Min(MinimumSize.Height, area.Height));
+            Size = new Size(Math.Min(Width, area.Width), Math.Min(Height, area.Height));
+            CenterToScreen();
+        };
+
         // Only Hide() on minimize - touching ShowInTaskbar here causes infinite Resize recursion.
         Resize += (s, e) =>
         {

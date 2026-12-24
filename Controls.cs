@@ -27,6 +27,23 @@ public class Card : TableLayoutPanel, IThemed
     }
 }
 
+/// <summary>Vertically scrolling container with a themed native scrollbar.</summary>
+public class ScrollPanel : Panel, IThemed
+{
+    public ScrollPanel() { DoubleBuffered = true; AutoScroll = true; }
+
+    [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int SetWindowTheme(IntPtr hwnd, string? appName, string? idList);
+
+    public void ApplyTheme()
+    {
+        if (IsHandleCreated) SetWindowTheme(Handle, Theme.IsDark ? "DarkMode_Explorer" : null, null);
+        Invalidate();
+    }
+
+    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); ApplyTheme(); }
+}
+
 /// <summary>Text field with a 1px themed border that switches to the Ring color on focus.</summary>
 public class FieldBox : TableLayoutPanel, IThemed
 {
