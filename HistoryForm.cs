@@ -10,6 +10,9 @@ public class HistoryForm : Form
     private Label _totalNum = null!, _cleanNum = null!, _flaggedNum = null!;
     private DetailsPanel _details = null!;
     private Label _detailsText = null!;
+    private TableLayoutPanel _content = null!;
+    private FlowLayoutPanel _stats = null!, _buttons = null!;
+    private bool _shown;
 
     public HistoryForm(Icon appIcon)
     {
@@ -56,7 +59,7 @@ public class HistoryForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         Font = Theme.FontBody;
         ClientSize = new Size(980, 620);
-        MinimumSize = new Size(700, 420);
+        MinimumSize = new Size(700, 480);
 
         // Only Hide() on minimize - touching ShowInTaskbar here causes infinite Resize recursion.
         Resize += (s, e) =>
@@ -91,9 +94,11 @@ public class HistoryForm : Form
         content.RowStyles.Add(new RowStyle(SizeType.Absolute, 10));
         content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         outer.Controls.Add(content);
-        // Set after autoscale: FontBody.Height is already in device pixels, and a ctor-time absolute row
+        _content = content;
+        // Only from Shown on: FontBody.Height is already in device pixels, and a ctor-time absolute row
         // height would get DPI-scaled a second time by AutoScaleMode.Dpi (it grew to ~2.5x and starved the grid).
-        Shown += (s, e) => content.RowStyles[2].Height = (int)(Theme.FontBody.Height * 6.9) + 16;
+        Shown += (s, e) => { _shown = true; FitRows(); };
+        content.SizeChanged += (s, e) => FitRows();
 
         // ---------- summary stat cards ----------
         var stats = new FlowLayoutPanel
@@ -109,6 +114,7 @@ public class HistoryForm : Form
         var c3 = StatCard("Flagged (any tier)", TextRole.Danger, out _flaggedNum);
         foreach (var c in new[] { c1, c2, c3 }) { c.Dock = DockStyle.None; c.MinimumSize = new Size(150, 0); stats.Controls.Add(c); }
         content.Controls.Add(stats, 0, 0);
+        _stats = stats;
 
         // ---------- grid inside a bordered card ----------
         var gridCard = new Card(new Padding(1)) { Margin = new Padding(0, 0, 0, 16) };
@@ -169,7 +175,8 @@ public class HistoryForm : Form
         };
         _detailsText = new Label { AutoSize = true, Location = new Point(16, 12), Font = Theme.FontBody };
         _details.Controls.Add(_detailsText);
-        _details.Resize += (s, e) => _detailsText.MaximumSize = new Size(Math.Max(100, _details.ClientSize.Width - 40), 0);
+        _details.Resize += (s, e) => _detailsText.MaximumSize = new Size(Math.Max(100,
+            _details.Width - _details.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth), 0);
         content.Controls.Add(_details, 0, 2);
 
         // ---------- actions ----------
@@ -200,8 +207,36 @@ public class HistoryForm : Form
         buttonRow.Controls.Add(refreshBtn);
         buttonRow.Controls.Add(clearBtn);
         content.Controls.Add(buttonRow, 0, 3);
+        _buttons = buttonRow;
         ResumeLayout(false);
         PerformLayout();
+    }
+
+    /// <summary>
+    /// The grid's row is the only Percent row, so it gets whatever the other rows leave over - on a short
+    /// window (high DPI, small screen) that was 0px and the history looked empty. Reserve room for the
+    /// header + 3 scans first: shrink the details panel (it scrolls), then drop the stat cards.
+    /// </summary>
+    private void FitRows()
+    {
+        if (!_shown || WindowState == FormWindowState.Minimized) return;
+        int line = Theme.FontBody.Height;
+        int detailsFull = (int)(line * 6.9) + 16;
+        int detailsMin = line * 2 + _details.Padding.Vertical + _details.Margin.Vertical;
+        var card = _grid.Parent!;
+        int gridMin = _grid.ColumnHeadersHeight + _grid.RowTemplate.Height * 3
+            + card.Padding.Vertical + card.Margin.Vertical;
+        int statsHeight = _stats.PreferredSize.Height + _stats.Margin.Vertical;
+        int room = _content.ClientSize.Height - _content.Padding.Vertical
+            - _buttons.PreferredSize.Height - _buttons.Margin.Vertical;
+
+        bool showStats = room - statsHeight >= gridMin + detailsMin;
+        if (showStats) room -= statsHeight;
+
+        _content.SuspendLayout();
+        _stats.Visible = showStats;
+        _content.RowStyles[2].Height = Math.Clamp(room - gridMin, detailsMin, detailsFull);
+        _content.ResumeLayout(true);
     }
 
     private static Color VerdictColor(HistoryEntry e) => StatusBadge.TierColor(e.ResolvedTier);
@@ -342,8 +377,21 @@ public class HistoryForm : Form
 /// <summary>Bordered scrollable surface for the selected-scan details.</summary>
 internal class DetailsPanel : Panel, IThemed
 {
-    public DetailsPanel() { DoubleBuffered = true; BackColor = Theme.Card; }
-    public void ApplyTheme() { BackColor = Theme.Card; Invalidate(); }
+    public DetailsPanel() { DoubleBuffered = true; AutoScroll = true; BackColor = Theme.Card; }
+
+    [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int SetWindowTheme(IntPtr hwnd, string? appName, string? idList);
+
+    public void ApplyTheme()
+    {
+        BackColor = Theme.Card;
+        if (IsHandleCreated) SetWindowTheme(Handle, Theme.IsDark ? "DarkMode_Explorer" : null, null);
+        Invalidate();
+    }
+
+    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); ApplyTheme(); }
+    protected override void OnScroll(ScrollEventArgs se) { base.OnScroll(se); Invalidate(); }   // border is painted
+    protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); Invalidate(); }
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
