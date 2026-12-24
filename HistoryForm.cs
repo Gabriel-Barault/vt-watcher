@@ -1,0 +1,353 @@
+using System.Drawing.Drawing2D;
+
+namespace VTWatcherApp;
+
+public class HistoryForm : Form
+{
+    private readonly Icon _appIcon;
+    private DoubleBufferedDataGridView _grid = null!;
+    private List<HistoryEntry> _entries = new();
+    private Label _totalNum = null!, _cleanNum = null!, _flaggedNum = null!;
+    private DetailsPanel _details = null!;
+    private Label _detailsText = null!;
+
+    public HistoryForm(Icon appIcon)
+    {
+        _appIcon = appIcon;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint
+            | ControlStyles.OptimizedDoubleBuffer, true);
+        DoubleBuffered = true;
+        BuildUi();
+        LoadEntries();
+        Theme.Bind(this);
+        Theme.Changed += OnThemeChanged;
+        FormClosed += (s, e) => Theme.Changed -= OnThemeChanged;
+    }
+
+    private void OnThemeChanged()
+    {
+        if (IsDisposed) return;
+        _grid.ApplyTheme();
+        _grid.Invalidate();
+        UpdateDetails();
+    }
+
+    private Card StatCard(string caption, string role, out Label number)
+    {
+        var card = new Card(new Padding(20, 16, 20, 16)) { Margin = new Padding(0, 0, 16, 0) };
+        card.Controls.Add(Theme.MakeLabel(caption, TextRole.Caps));
+        number = Theme.MakeLabel("0", role);
+        number.Font = Theme.FontStat;
+        number.Margin = new Padding(0, 4, 0, 0);
+        card.Controls.Add(number);
+        return card;
+    }
+
+    private void BuildUi()
+    {
+        SuspendLayout();   // see SettingsForm: autoscale must run after children are added
+        Text = "VT Watcher - Scan History";
+        Icon = _appIcon;
+        FormBorderStyle = FormBorderStyle.Sizable;
+        MaximizeBox = true;
+        MinimizeBox = true;
+        AutoScaleDimensions = new SizeF(96F, 96F);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        StartPosition = FormStartPosition.CenterScreen;
+        Font = Theme.FontBody;
+        ClientSize = new Size(980, 620);
+        MinimumSize = new Size(700, 420);
+
+        // Only Hide() on minimize - touching ShowInTaskbar here causes infinite Resize recursion.
+        Resize += (s, e) =>
+        {
+            if (WindowState == FormWindowState.Minimized) Hide();
+        };
+
+        var outer = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2
+        };
+        outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        outer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        Controls.Add(outer);
+
+        outer.Controls.Add(new BrandHeader(_appIcon, "Scan History", "Your last 100 VirusTotal scans", iconSize: 32));
+
+        var content = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 4,
+            Padding = new Padding(20)
+        };
+        content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        content.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        // Details row: absolute height (real value assigned in Shown) so it can never swallow the grid's row.
+        content.RowStyles.Add(new RowStyle(SizeType.Absolute, 10));
+        content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        outer.Controls.Add(content);
+        // Set after autoscale: FontBody.Height is already in device pixels, and a ctor-time absolute row
+        // height would get DPI-scaled a second time by AutoScaleMode.Dpi (it grew to ~2.5x and starved the grid).
+        Shown += (s, e) => content.RowStyles[2].Height = (int)(Theme.FontBody.Height * 6.9) + 16;
+
+        // ---------- summary stat cards ----------
+        var stats = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = false,
+            FlowDirection = FlowDirection.LeftToRight,
+            Margin = new Padding(0, 0, 0, 16)
+        };
+        var c1 = StatCard("Total scans", "", out _totalNum);
+        var c2 = StatCard("Clean", TextRole.Accent, out _cleanNum);
+        var c3 = StatCard("Flagged (any tier)", TextRole.Danger, out _flaggedNum);
+        foreach (var c in new[] { c1, c2, c3 }) { c.Dock = DockStyle.None; c.MinimumSize = new Size(150, 0); stats.Controls.Add(c); }
+        content.Controls.Add(stats, 0, 0);
+
+        // ---------- grid inside a bordered card ----------
+        var gridCard = new Card(new Padding(1)) { Margin = new Padding(0, 0, 0, 16) };
+        gridCard.AutoSize = false;
+        gridCard.RowCount = 1;
+        gridCard.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        _grid = new DoubleBufferedDataGridView
+        {
+            Dock = DockStyle.Fill,
+            ReadOnly = true,
+            AllowUserToAddRows = false,
+            AllowUserToDeleteRows = false,
+            AllowUserToResizeRows = false,
+            SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+            MultiSelect = false,
+            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
+            RowHeadersVisible = false,
+            ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize,
+            Margin = new Padding(0)
+        };
+        _grid.RowTemplate.Height = (int)(Theme.FontBody.Height * 2.9);
+
+        _grid.Columns.Add("Time", "SCANNED");
+        _grid.Columns.Add("File", "FILE");
+        _grid.Columns.Add("Verdict", "RESULT");
+        _grid.Columns["Time"]!.FillWeight = 20;
+        _grid.Columns["File"]!.FillWeight = 45;
+        _grid.Columns["Verdict"]!.FillWeight = 35;
+        var sampleWidth = TextRenderer.MeasureText("2026-12-17 16:33", Theme.FontBody).Width;
+        _grid.Columns["Time"]!.MinimumWidth = sampleWidth + 40;
+        // Read-only log, not a spreadsheet: sorting would reorder rows but not _entries (row-index based
+        // verdict painting / double-click link), and manual column resize fights Fill auto-sizing.
+        foreach (DataGridViewColumn col in _grid.Columns)
+        {
+            col.SortMode = DataGridViewColumnSortMode.NotSortable;
+            col.Resizable = DataGridViewTriState.False;
+        }
+        _grid.AllowUserToResizeColumns = false;
+        _grid.CellDoubleClick += (s, e) => OpenSelectedLink();
+        _grid.CellFormatting += (s, e) =>
+        {
+            // Date column is secondary information.
+            if (e.ColumnIndex == _grid.Columns["Time"]!.Index) e.CellStyle!.ForeColor = Theme.MutedForeground;
+            if (e.ColumnIndex == _grid.Columns["File"]!.Index && e.RowIndex >= _entries.Count)
+                e.CellStyle!.ForeColor = Theme.MutedForeground;   // "No scans yet" placeholder row
+        };
+        _grid.CellPainting += PaintVerdictCell;
+        gridCard.Controls.Add(_grid, 0, 0);
+        content.Controls.Add(gridCard, 0, 1);
+        _grid.SelectionChanged += (s, e) => UpdateDetails();
+
+        // ---------- details panel for the selected scan ("Why?") ----------
+        _details = new DetailsPanel
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, 0, 16), Padding = new Padding(16, 12, 16, 12)
+        };
+        _detailsText = new Label { AutoSize = true, Location = new Point(16, 12), Font = Theme.FontBody };
+        _details.Controls.Add(_detailsText);
+        _details.Resize += (s, e) => _detailsText.MaximumSize = new Size(Math.Max(100, _details.ClientSize.Width - 40), 0);
+        content.Controls.Add(_details, 0, 2);
+
+        // ---------- actions ----------
+        var buttonRow = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = false,
+            FlowDirection = FlowDirection.LeftToRight,
+            Margin = new Padding(0)
+        };
+        var openLinkBtn = new RoundedButton { Text = "Open VirusTotal Report", Kind = ButtonKind.Primary, Margin = new Padding(0, 0, 8, 0) };
+        openLinkBtn.Click += (s, e) => OpenSelectedLink();
+        var refreshBtn = new RoundedButton { Text = "Refresh", Kind = ButtonKind.Outline, Margin = new Padding(0, 0, 8, 0) };
+        refreshBtn.Click += (s, e) => LoadEntries();
+        var clearBtn = new RoundedButton { Text = "Clear History", Kind = ButtonKind.DangerOutline, Margin = new Padding(0) };
+        clearBtn.Click += (s, e) =>
+        {
+            var confirm = MessageBox.Show(this, "Clear all scan history?", "VT Watcher",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (confirm == DialogResult.Yes)
+            {
+                HistoryStore.Clear();
+                LoadEntries();
+            }
+        };
+        buttonRow.Controls.Add(openLinkBtn);
+        buttonRow.Controls.Add(refreshBtn);
+        buttonRow.Controls.Add(clearBtn);
+        content.Controls.Add(buttonRow, 0, 3);
+        ResumeLayout(false);
+        PerformLayout();
+    }
+
+    private static Color VerdictColor(HistoryEntry e) => StatusBadge.TierColor(e.ResolvedTier);
+
+    private static bool IsScored(VerdictTier t) => t is VerdictTier.Clean or VerdictTier.LowConfidence
+        or VerdictTier.Suspicious or VerdictTier.Malicious;
+
+    /// <summary>Verdict = rounded pill with a colored dot AND a text label (never color alone).</summary>
+    private void PaintVerdictCell(object? sender, DataGridViewCellPaintingEventArgs e)
+    {
+        if (e.RowIndex < 0) return;   // header cells: default painting
+        if (e.ColumnIndex != _grid.Columns["Verdict"]!.Index || e.RowIndex >= _entries.Count)
+        {
+            // Everything except the verdict pill: default content, but we draw the row divider ourselves
+            // (the stock border painting rendered heavy 3D-gray cell borders in light mode).
+            e.Paint(e.ClipBounds, e.PaintParts & ~DataGridViewPaintParts.Border);
+            DrawRowDivider(e);
+            e.Handled = true;
+            return;
+        }
+        var entry = _entries[e.RowIndex];
+        var color = VerdictColor(entry);
+        bool selected = (e.State & DataGridViewElementStates.Selected) != 0;
+        var cellBg = selected ? _grid.SelectionFill : Theme.Card;
+
+        e.PaintBackground(e.ClipBounds, selected);
+        var g = e.Graphics!;
+        // The Graphics object is shared with the grid's own painting of later cells - never leave
+        // AntiAlias switched on (it turned the stock 1px lines into blurry 25-50% black lines).
+        var gState = g.Save();
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        var scored = IsScored(entry.ResolvedTier);
+        var font = scored ? Theme.FontLabel : Theme.FontBody;
+        var text = entry.VerdictText;
+        var textSize = TextRenderer.MeasureText(text, font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding);
+        int dot = Math.Max(6, font.Height / 2 - 1);
+        int padX = (int)(font.Height * 0.8), gap = (int)(font.Height * 0.5);
+        int pillH = (int)(font.Height * 1.9);
+        int pillW = Math.Min(e.CellBounds.Width - 16, padX * 2 + dot + gap + textSize.Width);
+        var pill = new Rectangle(e.CellBounds.X + 8, e.CellBounds.Y + (e.CellBounds.Height - pillH) / 2, pillW, pillH);
+
+        using (var path = new GraphicsPath())
+        {
+            int d = pill.Height;
+            path.AddArc(pill.X, pill.Y, d, d, 90, 180);
+            path.AddArc(pill.Right - d, pill.Y, d, d, 270, 180);
+            path.CloseFigure();
+            using var bg = new SolidBrush(Theme.Blend(cellBg, color, scored ? 0.16 : 0.10));
+            g.FillPath(bg, path);
+        }
+        using (var dotBrush = new SolidBrush(color))
+            g.FillEllipse(dotBrush, pill.X + padX, pill.Y + (pill.Height - dot) / 2, dot, dot);
+
+        var textColor = scored
+            ? (Theme.IsDark ? color : Theme.Blend(color, Color.Black, 0.25))
+            : Theme.MutedForeground;
+        var textRect = new Rectangle(pill.X + padX + dot + gap, pill.Y, pill.Width - (padX + dot + gap) - 4, pill.Height);
+        TextRenderer.DrawText(g, text, font, textRect, textColor,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+        g.Restore(gState);
+        DrawRowDivider(e);
+        e.Handled = true;
+    }
+
+    private static void DrawRowDivider(DataGridViewCellPaintingEventArgs e)
+    {
+        using var pen = new Pen(Theme.Border);
+        e.Graphics!.DrawLine(pen, e.CellBounds.Left, e.CellBounds.Bottom - 1, e.CellBounds.Right, e.CellBounds.Bottom - 1);
+    }
+
+    private void OpenSelectedLink()
+    {
+        if (_grid.SelectedRows.Count == 0) return;
+        var index = _grid.SelectedRows[0].Index;
+        if (index < 0 || index >= _entries.Count) return;
+        var entry = _entries[index];
+        if (string.IsNullOrWhiteSpace(entry.Link)) return;
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(entry.Link) { UseShellExecute = true });
+        }
+        catch { /* ignore */ }
+    }
+
+    public void LoadEntries()
+    {
+        _entries = HistoryStore.Load();
+        _grid.Rows.Clear();
+        foreach (var entry in _entries)
+        {
+            _grid.Rows.Add(entry.Timestamp.ToString("yyyy-MM-dd HH:mm"), entry.FileName, entry.VerdictText);
+        }
+        if (_entries.Count == 0)
+        {
+            _grid.Rows.Add("", "No scans yet", "");
+        }
+        _totalNum.Text = _entries.Count.ToString();
+        _cleanNum.Text = _entries.Count(e => e.ResolvedTier == VerdictTier.Clean).ToString();
+        // Flagged = LowConfidence + Suspicious + Malicious combined.
+        _flaggedNum.Text = _entries.Count(e => e.ResolvedTier is VerdictTier.LowConfidence
+            or VerdictTier.Suspicious or VerdictTier.Malicious).ToString();
+        UpdateDetails();
+    }
+
+    private void UpdateDetails()
+    {
+        if (_detailsText == null) return;
+        int idx = _grid.SelectedRows.Count > 0 ? _grid.SelectedRows[0].Index : -1;
+        if (idx < 0 || idx >= _entries.Count)
+        {
+            _detailsText.Text = "Select a scan above to see why it got its verdict (engine hits, community score, tags, YARA).";
+            _detailsText.ForeColor = Theme.MutedForeground;
+            return;
+        }
+        var e = _entries[idx];
+        _detailsText.ForeColor = Theme.Foreground;
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine($"{e.FileName}  -  {e.VerdictText}");
+        if (!e.HasTier)
+        {
+            sb.Append("Scanned before verdict tiers existed: only the engine counts were recorded (no community data).");
+            _detailsText.Text = sb.ToString();
+            return;
+        }
+        if (!string.IsNullOrWhiteSpace(e.ReasonSummary)) sb.AppendLine($"Why: {e.ReasonSummary}");
+        if (e.EngineHits.Count > 0)
+            sb.AppendLine("Engine hits: " + string.Join("; ", e.EngineHits.Select(h =>
+                string.IsNullOrWhiteSpace(h.Result) ? h.EngineName : $"{h.EngineName} ({h.Result})")));
+        else sb.AppendLine("Engine hits: none");
+        sb.AppendLine($"Community: score {e.Reputation}, votes {e.VotesMalicious} malicious / {e.VotesHarmless} harmless");
+        sb.Append("Tags: " + (e.Tags.Count > 0 ? string.Join(", ", e.Tags) : "none"));
+        sb.Append("   |   YARA: " + (e.YaraRuleNames.Count > 0 ? string.Join(", ", e.YaraRuleNames) : "none"));
+        _detailsText.Text = sb.ToString();
+    }
+}
+
+/// <summary>Bordered scrollable surface for the selected-scan details.</summary>
+internal class DetailsPanel : Panel, IThemed
+{
+    public DetailsPanel() { DoubleBuffered = true; BackColor = Theme.Card; }
+    public void ApplyTheme() { BackColor = Theme.Card; Invalidate(); }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        using var pen = new Pen(Theme.Border);
+        e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+    }
+}
