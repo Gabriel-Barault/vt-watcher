@@ -19,7 +19,7 @@ public class TrayAppContext : ApplicationContext
     // chance of a stale/ghost tray icon surviving an abnormal shutdown.
     public static NotifyIcon? ActiveTrayIcon { get; private set; }
 
-    public TrayAppContext()
+    public TrayAppContext(bool showWindow = false)
     {
         _appIcon = LoadEmbeddedIcon();
         _config = AppConfig.Load();
@@ -68,11 +68,15 @@ public class TrayAppContext : ApplicationContext
         _watcher.ScanPending += f => OnUi(() => OnScanPending(f));
         _watcher.Start();
 
-        if (!_config.HasApiKey())
+        if (showWindow || !_config.HasApiKey())
         {
             OpenSettings();
         }
     }
+
+    // Called from other threads (see Program.Main).
+    public void RequestSettings() => OnUi(OpenSettings);
+    public void RequestExit() => OnUi(ExitApp);
 
     private void OnUi(Action action)
     {
@@ -233,7 +237,7 @@ public class TrayAppContext : ApplicationContext
         {
             var exePath = Application.ExecutablePath;
             using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true);
-            key?.SetValue("VTWatcherApp", $"\"{exePath}\"");
+            key?.SetValue("VTWatcherApp", $"\"{exePath}\" --startup");
         }
         catch { /* ignore - non fatal */ }
     }

@@ -163,8 +163,6 @@ public static class Loc
             "VirusTotal n'a pas encore terminé. Consultez le résultat plus tard sur le site.",
 
         // startup / crash dialogs
-        ["VT Watcher is already running (check your system tray)."] =
-            "VT Watcher est déjà en cours d'exécution (icône près de l'horloge).",
         ["VT Watcher hit an unexpected error and recovered:\n\n{0}\n\nDetails were saved to the log file."] =
             "VT Watcher a rencontré une erreur inattendue, mais continue de fonctionner\u00A0:\n\n{0}\n\nLes détails sont dans le journal.",
         ["VT Watcher - Error"] = "VT Watcher - Erreur",

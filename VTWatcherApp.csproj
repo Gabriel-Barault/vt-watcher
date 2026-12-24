@@ -7,6 +7,13 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>VTWatcher</AssemblyName>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <Version>1.0.0</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <AssemblyTitle>VT Watcher</AssemblyTitle>
+    <Product>VT Watcher</Product>
+    <Company>VT Watcher</Company>
+    <Description>VT Watcher</Description>
     <InvariantGlobalization>true</InvariantGlobalization>
     <DisableWinFormsProjectAnalyzers>true</DisableWinFormsProjectAnalyzers>
     <NoWarn>$(NoWarn);WFO1000</NoWarn>

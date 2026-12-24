@@ -2,9 +2,17 @@ namespace VTWatcherApp;
 
 internal static class Program
 {
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(int processId);
+
+    /// <summary>
+    /// --startup: launched by Windows at login, stay in the tray. --quit: ask the running copy to exit (used by
+    /// the installer). No argument: the user opened it, so show Settings, in the running copy if there is one.
+    /// </summary>
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
+        bool startup = args.Contains("--startup"), quit = args.Contains("--quit");
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
@@ -17,15 +25,25 @@ internal static class Program
 
         Loc.SetMode(AppConfig.Load().Language);
 
+        using var showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, "VTWatcherApp_Show");
+        using var quitSignal = new EventWaitHandle(false, EventResetMode.AutoReset, "VTWatcherApp_Quit");
         using var mutex = new Mutex(true, "VTWatcherApp_SingleInstance", out bool createdNew);
         if (!createdNew)
         {
-            MessageBox.Show(Loc.T("VT Watcher is already running (check your system tray)."),
-                "VT Watcher", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (quit) quitSignal.Set();
+            else if (!startup)
+            {
+                AllowSetForegroundWindow(-1);   // let the running copy bring its window to the front
+                showSignal.Set();
+            }
             return;
         }
+        if (quit) return;
 
-        Application.Run(new TrayAppContext());
+        var context = new TrayAppContext(showWindow: !startup);
+        ThreadPool.RegisterWaitForSingleObject(showSignal, (_, _) => context.RequestSettings(), null, -1, false);
+        ThreadPool.RegisterWaitForSingleObject(quitSignal, (_, _) => context.RequestExit(), null, -1, true);
+        Application.Run(context);
     }
 
     private static void HideTrayIcon()
