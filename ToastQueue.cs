@@ -12,7 +12,7 @@ public sealed class ToastQueue
 
     private readonly NotifyIcon _icon;
     private readonly System.Windows.Forms.Timer _next = new();
-    private readonly LinkedList<(string Title, string Text, ToolTipIcon Icon)> _pending = new();
+    private readonly LinkedList<(string Title, string Text, ToastKind Kind)> _pending = new();
     private bool _showing;
 
     public ToastQueue(NotifyIcon icon)
@@ -23,17 +23,17 @@ public sealed class ToastQueue
         _icon.BalloonTipClicked += (s, e) => Advance();
     }
 
-    public void Show(string title, string text, ToolTipIcon icon)
+    private static int Priority(ToastKind kind) => kind switch
     {
-        var toast = (title, text, icon);
-        if (icon != ToolTipIcon.Warning) _pending.AddLast(toast);
-        else
-        {
-            // Warnings jump ahead of info toasts but keep their own order.
-            var firstInfo = _pending.First;
-            while (firstInfo != null && firstInfo.Value.Icon == ToolTipIcon.Warning) firstInfo = firstInfo.Next;
-            if (firstInfo == null) _pending.AddLast(toast); else _pending.AddBefore(firstInfo, toast);
-        }
+        ToastKind.Malicious => 3, ToastKind.Suspicious => 2, ToastKind.NotScanned => 1, _ => 0
+    };
+
+    public void Show(string title, string text, ToastKind kind)
+    {
+        // Most severe first; equal severity keeps arrival order.
+        var next = _pending.First;
+        while (next != null && Priority(next.Value.Kind) >= Priority(kind)) next = next.Next;
+        if (next == null) _pending.AddLast((title, text, kind)); else _pending.AddBefore(next, (title, text, kind));
         ShowNext();
     }
 
@@ -50,7 +50,9 @@ public sealed class ToastQueue
         if (_showing || _pending.First is not { } node) return;
         _pending.RemoveFirst();
         _showing = true;
-        _icon.ShowBalloonTip(8000, node.Value.Title, node.Value.Text, node.Value.Icon);
+        var (title, text, kind) = node.Value;
+        if (!BalloonNative.TryShow(_icon, title, text, ToastIcons.Get(kind)))
+            _icon.ShowBalloonTip(8000, title, text, Priority(kind) > 0 ? ToolTipIcon.Warning : ToolTipIcon.Info);
         _next.Interval = FallbackMs;
         _next.Start();
     }

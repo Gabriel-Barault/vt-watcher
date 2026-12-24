@@ -152,16 +152,16 @@ public class TrayAppContext : ApplicationContext
         switch (verdict.Tier)
         {
             case VerdictTier.Malicious:
-                ShowBalloon($"DANGER: {fileName}", $"{reason}. DO NOT RUN IT.", ToolTipIcon.Warning);
+                ShowBalloon($"DANGER: {fileName}", $"{reason}. DO NOT RUN IT.", ToastKind.Malicious);
                 break;
             case VerdictTier.Suspicious:
-                ShowBalloon($"Review recommended: {fileName}", $"{reason}. Worth a manual look before running.", ToolTipIcon.Warning);
+                ShowBalloon($"Review recommended: {fileName}", $"{reason}. Worth a manual look before running.", ToastKind.Suspicious);
                 break;
             case VerdictTier.LowConfidence:
-                ShowBalloon($"Low-confidence flag: {fileName}", $"{reason}. Likely a false positive, but you can review the report.", ToolTipIcon.Info);
+                ShowBalloon($"Low-confidence flag: {fileName}", $"{reason}. Likely a false positive, but you can review the report.", ToastKind.LowConfidence);
                 break;
             default:
-                ShowBalloon($"Clean: {fileName}", $"{reason}.", ToolTipIcon.Info);
+                ShowBalloon($"Clean: {fileName}", $"{reason}.", ToastKind.Clean);
                 break;
         }
     }
@@ -171,7 +171,7 @@ public class TrayAppContext : ApplicationContext
         HistoryStore.Add(new HistoryEntry { Timestamp = DateTime.Now, FileName = fileName, Status = "NoKey" });
         ShowBalloon("VT Watcher not configured",
             "Add your VirusTotal API key in Settings to scan downloaded files.",
-            ToolTipIcon.Warning);
+            ToastKind.NotScanned);
     }
 
     private void OnScanTooLarge(string fileName)
@@ -179,7 +179,7 @@ public class TrayAppContext : ApplicationContext
         HistoryStore.Add(new HistoryEntry { Timestamp = DateTime.Now, FileName = fileName, Status = "TooLarge" });
         ShowBalloon($"Can't auto-scan {fileName}",
             "File exceeds the 32MB free API limit. Scan it manually at virustotal.com.",
-            ToolTipIcon.Warning);
+            ToastKind.NotScanned);
     }
 
     private void OnScanPending(string fileName)
@@ -187,12 +187,12 @@ public class TrayAppContext : ApplicationContext
         HistoryStore.Add(new HistoryEntry { Timestamp = DateTime.Now, FileName = fileName, Status = "Pending" });
         ShowBalloon($"{fileName} scan pending",
             "VirusTotal is still analyzing it. Check back on the site.",
-            ToolTipIcon.Info);
+            ToastKind.Info);
     }
 
     /// <summary>Toasts come from the one permanent tray icon (a NotifyIcon per toast showed up as extra icons).</summary>
-    public static void ShowBalloon(string title, string text, ToolTipIcon tipIcon = ToolTipIcon.Info) =>
-        _toasts?.Show(title, text, tipIcon);
+    public static void ShowBalloon(string title, string text, ToastKind kind = ToastKind.Info) =>
+        _toasts?.Show(title, text, kind);
 
     private static Icon LoadEmbeddedIcon()
     {
