@@ -1,0 +1,45 @@
+# VT Watcher
+
+A small Windows tray app that checks new downloads with [VirusTotal](https://www.virustotal.com) and tells you whether they are safe to open. In English and French.
+
+![Scan history](docs/history.png)
+
+## Install
+
+1. Download `VTWatcher-Setup.exe` from the [latest release](../../releases/latest) and run it. No admin rights needed.
+2. Create a free VirusTotal account, copy your API key and paste it in Settings.
+
+The installer is not signed, so Windows may show a SmartScreen warning: choose **More info**, then **Run anyway**.
+Needs 64-bit Windows 10 (1809) or later.
+
+## What it does
+
+- Scans new programs, scripts, shortcuts, disc images and the programs inside zip files.
+- Explains each verdict: Clean, Low confidence, Review recommended or DANGER.
+- Says so when a file could not be checked, and tries again by itself.
+- Can move dangerous files to quarantine (off by default).
+- Adds "Scan with VT Watcher" to the right-click menu.
+- Tells you when a new version is available. It never installs anything by itself.
+
+![Settings](docs/settings.png)
+
+## Privacy
+
+Files are looked up by fingerprint (SHA-256) first. **Programs and scripts VirusTotal has never seen are uploaded to it**, where its partners and customers can access them. From a zip, only the unknown programs and scripts inside are sent. Right-clicked documents are uploaded only if you agree.
+
+Your API key is stored encrypted for your Windows account. The app contacts only VirusTotal, and GitHub once a day to look for updates.
+
+A clean result means no antivirus flagged the file. It is not a guarantee.
+
+## Build
+
+Needs the .NET 9 SDK and [Inno Setup 6](https://jrsoftware.org/isinfo.php).
+
+```
+powershell -ExecutionPolicy Bypass -File installer/build.ps1
+cd tests && dotnet run
+```
+
+The tests use a fake VirusTotal server and a temporary folder.
+
+Not affiliated with VirusTotal. The Inter font is included under its [own license](Fonts/Inter-LICENSE.txt).
