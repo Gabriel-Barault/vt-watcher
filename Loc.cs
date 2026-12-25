@@ -250,7 +250,8 @@ public static class Loc
         ["{0} can't be found. Check it in Settings."] = "{0} est introuvable. Vérifiez-le dans les Paramètres.",
 
         // 1.2
-        ["It is in quarantine, so it can't run. Click to see the details."] = "Il est en quarantaine et ne peut pas s'exécuter. Cliquez pour voir les détails.",
-        ["DO NOT RUN IT. You haven't looked at this result yet. Click to see the details."] = "NE L'OUVREZ PAS. Vous n'avez pas encore consulté ce résultat. Cliquez pour voir les détails.",
+
+        // 1.2
+        ["VirusTotal report"] = "Rapport VirusTotal",
     };
 }

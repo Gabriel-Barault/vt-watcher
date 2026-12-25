@@ -43,13 +43,14 @@ public static class HistoryStore
 
     public static bool HasUnseen() => Load().Any(e => e.Unseen);
 
-    public static void MarkSeen()
+    /// <summary>All results, or only one.</summary>
+    public static void MarkSeen(string? id = null)
     {
         lock (Lock)
         {
             var entries = Load();
             if (!entries.Any(e => e.Unseen)) return;
-            foreach (var e in entries) e.Unseen = false;
+            foreach (var e in entries.Where(e => id == null || e.Id == id)) e.Unseen = false;
             try { JsonFile.Save(HistoryPath, entries); }
             catch (Exception ex) { Logger.Log($"Failed to update history: {ex.Message}"); }
         }

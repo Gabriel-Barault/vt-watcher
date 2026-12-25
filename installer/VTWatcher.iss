@@ -85,13 +85,18 @@ begin
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Code: Integer;
 begin
   if CurUninstallStep = usUninstall then
   begin
     StopApp();
+    Exec(ExpandConstant('{app}\{#AppExe}'), '--forget', '', SW_HIDE, ewWaitUntilTerminated, Code);
     { The app registers its own startup entry, so it has to be removed by hand. }
     RegDeleteValue(HKEY_CURRENT_USER, RunKey, 'VTWatcherApp');
     RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\Classes\*\shell\VTWatcher');
+    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\Classes\AppUserModelId\VTWatcher.App');
+    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\Classes\vtwatcher');
     if SuppressibleMsgBox(CustomMessage('DeleteData'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
       DelTree(ExpandConstant('{localappdata}\VTWatcherApp'), True, True, True);
   end;

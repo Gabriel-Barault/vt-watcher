@@ -19,13 +19,13 @@ public class TrayAppContext : ApplicationContext
     private Version? _announced;
     private string _updatePage = "";
     private bool _toldFolderMissing, _alert;
-    private bool _away = true;   // so a result still unseen from the last session is brought up after a restart
-    private readonly System.Windows.Forms.Timer _remindTimer = new() { Interval = 5000 };
-    private readonly List<string> _uploading = new();
+    private readonly System.Windows.Forms.Timer _seenTimer = new() { Interval = 3000 };
+    private readonly List<string> _uploading = new(), _waitingFor = new();
     private readonly System.Windows.Forms.Timer _uploadingTimer = new() { Interval = 1500 };
     private SettingsForm? _settingsForm;
     private HistoryForm? _historyForm;
     private static ToastQueue? _toasts;
+    private static TrayAppContext? _instance;
     private readonly Control _ui = new();   // marshals watcher events onto the UI thread
 
     // Exposed so Program.cs can force-hide the icon from any exit path
@@ -41,6 +41,8 @@ public class TrayAppContext : ApplicationContext
         Theme.SetMode(_config.ThemeMode);
         Loc.SetMode(_config.Language);
 
+        _instance = this;
+        Toasts.Register();
         StartupEntry.Apply(_config.StartWithWindows);
         ExplorerMenu.Apply(_config.ExplorerMenu);
 
@@ -86,15 +88,15 @@ public class TrayAppContext : ApplicationContext
         _scans.Finished += (e, manual) => OnUi(() => OnFinished(e, manual));
         _scans.NotChecked += (f, why) => OnUi(() => OnNotChecked(f, why));
         _scans.StillPending += f => OnUi(() => ShowBalloon(Loc.T("{0} scan pending", f),
-            Loc.T("VirusTotal needs more time. You'll be told when the result is in."), ToastKind.Info, OpenHistory));
+            Loc.T("VirusTotal needs more time. You'll be told when the result is in."), ToastKind.Info));
         _scans.ConsentNeeded += (id, f) => OnUi(() => OnConsentNeeded(id, f));
         _scans.StateChanged += () => OnUi(OnStateChanged);
-        _scans.Uploading += f => OnUi(() => { _uploading.Add(f); _uploadingTimer.Stop(); _uploadingTimer.Start(); });
+        _scans.Uploading += f => OnUi(() => { _uploading.Add(f); _waitingFor.Add(f); _uploadingTimer.Stop(); _uploadingTimer.Start(); });
         _uploadingTimer.Tick += (s, e) => ShowUploading();
         HistoryStore.Changed += () => OnUi(UpdateAlert);
         UpdateAlert();
-        _remindTimer.Tick += (s, e) => RemindIfBack();
-        _remindTimer.Start();
+        _seenTimer.Tick += (s, e) => SyncSeen();
+        _seenTimer.Start();
         _uncheckedTimer.Tick += (s, e) => ShowNotChecked();
         _scans.Start();
         OnStateChanged();
@@ -112,7 +114,13 @@ public class TrayAppContext : ApplicationContext
 
     // Called from other threads (see Program.Main).
     public void RequestSettings() => OnUi(OpenSettings);
-    public void RequestScan(string path) => OnUi(() =>
+    /// <summary>From another launch: a file to scan, or a vtwatcher: link from a notification.</summary>
+    public void Request(string what)
+    {
+        if (what.StartsWith(Toasts.Scheme, StringComparison.OrdinalIgnoreCase)) OnUi(() => Open(what[Toasts.Scheme.Length..]));
+        else RequestScan(what);
+    }
+    private void RequestScan(string path) => OnUi(() =>
     {
         if (!File.Exists(path)) return;
         ShowBalloon(Loc.T("Scanning {0}", Path.GetFileName(path)), Loc.T("You'll be told when the result is in."));
@@ -158,13 +166,13 @@ public class TrayAppContext : ApplicationContext
             _historyForm.LoadEntries();
             _historyForm.Show();
             _historyForm.Activate();
-            HistoryStore.MarkSeen();
+            SeenAll();
             return;
         }
 
         _historyForm = new HistoryForm(_appIcon, e => _scans.ScanNow(e.FullPath, e.Id.Length > 0 ? e.Id : null));
         _historyForm.Show();
-        HistoryStore.MarkSeen();
+        SeenAll();
     }
 
     private void OpenQuarantine()
@@ -173,7 +181,7 @@ public class TrayAppContext : ApplicationContext
         _quarantineForm.Show();
         if (_quarantineForm.WindowState == FormWindowState.Minimized) _quarantineForm.WindowState = FormWindowState.Normal;
         _quarantineForm.Activate();
-        HistoryStore.MarkSeen();
+        SeenAll();
     }
 
     private void OpenLog()
@@ -198,7 +206,12 @@ public class TrayAppContext : ApplicationContext
 
     private void OnFinished(HistoryEntry e, bool manual)
     {
-        void Toast(string title, string text, ToastKind kind) => ShowBalloon(title, text, kind, OpenHistory);
+        _waitingFor.Remove(e.FileName);
+        var target = e.QuarantineId.Length > 0 ? "quarantine" : "history";
+        void Toast(string title, string text, ToastKind kind)
+        {
+            if (ShowBalloon(title, text, kind, target, e.Id, e.Link) && e.Unseen) HistoryStore.Update(e.Id, x => x.Notified = true);
+        }
         var name = e.InnerFile.Length > 0 ? $"{e.FileName} > {Path.GetFileName(e.InnerFile)}" : e.FileName;
         var reason = e.ReasonSummary;
         if (e.HasTier)
@@ -206,7 +219,7 @@ public class TrayAppContext : ApplicationContext
             switch (e.ResolvedTier)
             {
                 case VerdictTier.Malicious when e.QuarantineId.Length > 0:
-                    ShowBalloon(Loc.T("DANGER: {0}", name), Loc.T("Moved to quarantine, so it can't run. {0}.", reason), ToastKind.Malicious, OpenQuarantine);
+                    Toast(Loc.T("DANGER: {0}", name), Loc.T("Moved to quarantine, so it can't run. {0}.", reason), ToastKind.Malicious);
                     break;
                 case VerdictTier.Malicious when e.QuarantineFailed:
                     Toast(Loc.T("DANGER: {0}", name), Loc.T("DO NOT RUN IT. It could not be moved to quarantine. {0}.", reason), ToastKind.Malicious);
@@ -262,7 +275,8 @@ public class TrayAppContext : ApplicationContext
         if (_unchecked.Count == 0) return;
         var (file, failure) = _unchecked[0];
         ShowBalloon(_unchecked.Count == 1 ? Loc.T("NOT CHECKED: {0}", file) : Loc.T("{0} files NOT CHECKED", _unchecked.Count),
-            FailureText(failure), ToastKind.NotScanned, failure is VtFailure.NoKey or VtFailure.BadKey ? OpenSettings : OpenHistory);
+            FailureText(failure), ToastKind.NotScanned, failure is VtFailure.NoKey or VtFailure.BadKey ? "settings" : "history", "notchecked",
+            keep: failure is VtFailure.NoKey or VtFailure.BadKey);   // the others solve themselves
         _unchecked.Clear();
     }
 
@@ -314,32 +328,28 @@ public class TrayAppContext : ApplicationContext
     private void UpdateAlert()
     {
         bool unseen = HistoryStore.HasUnseen();
-        if (unseen && _historyForm is { IsDisposed: false } && Form.ActiveForm == _historyForm) { HistoryStore.MarkSeen(); return; }
+        if (unseen && _historyForm is { IsDisposed: false } && Form.ActiveForm == _historyForm) { SeenAll(); return; }
         _alert = unseen;
         _trayIcon.Icon = unseen ? _alertIcon : _appIcon;
         ShowTrayText();
     }
 
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-    private struct LASTINPUTINFO { public uint cbSize, dwTime; }
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
-
     /// <summary>
-    /// Windows 11 hides tray icons behind the arrow by default, so the red icon is not enough: when someone
-    /// comes back after 2 minutes away, show the unseen DANGER result again.
+    /// Dismissing the notification counts as seen. Windows drops old ones by itself after about 3 days; that
+    /// does not count, so the icon stays red in that case.
     /// </summary>
-    private void RemindIfBack()
+    private void SyncSeen()
     {
-        var info = new LASTINPUTINFO { cbSize = 8 };
-        if (!GetLastInputInfo(ref info)) return;
-        if (unchecked((uint)Environment.TickCount - info.dwTime) > 120_000) { _away = true; return; }
-        if (!_away) return;
-        _away = false;
-        if (!_alert || HistoryStore.Load().FirstOrDefault(e => e.Unseen) is not { } entry) return;
-        ShowBalloon(Loc.T("DANGER: {0}", entry.FileName), Loc.T(Quarantine.Contains(entry.QuarantineId)
-            ? "It is in quarantine, so it can't run. Click to see the details."
-            : "DO NOT RUN IT. You haven't looked at this result yet. Click to see the details."), ToastKind.Malicious, OpenHistory);
+        if (!_alert || Toasts.Present() is not { } present) return;
+        foreach (var e in HistoryStore.Load().Where(e => e.Unseen && e.Notified && !present.Contains(e.Id)))
+            if (DateTime.Now - e.Timestamp is { TotalSeconds: > 15, TotalDays: < 2.5 }) HistoryStore.MarkSeen(e.Id);
+    }
+
+    /// <summary>Looking at the results also tidies up their notifications.</summary>
+    private static void SeenAll()
+    {
+        foreach (var e in HistoryStore.Load().Where(e => e.Unseen)) Toasts.Remove(e.Id);
+        HistoryStore.MarkSeen();
     }
 
     private void ShowTrayText() => _trayIcon.Text = "VT Watcher - "
@@ -348,9 +358,10 @@ public class TrayAppContext : ApplicationContext
     private void ShowUploading()
     {
         _uploadingTimer.Stop();
+        _uploading.RemoveAll(f => !_waitingFor.Contains(f));   // answered in the meantime
         if (_uploading.Count == 0) return;
         ShowBalloon(_uploading.Count == 1 ? Loc.T("Still checking {0}", _uploading[0]) : Loc.T("Still checking {0} files", _uploading.Count),
-            Loc.T("VirusTotal hasn't seen this before, so it takes a few minutes. Don't open it until you get the result."));
+            Loc.T("VirusTotal hasn't seen this before, so it takes a few minutes. Don't open it until you get the result."), ToastKind.Info);
         _uploading.Clear();
     }
 
@@ -362,7 +373,9 @@ public class TrayAppContext : ApplicationContext
         if (missing && !_toldFolderMissing)
             ShowBalloon(Loc.T("A folder is not being watched"), Loc.T("{0} can't be found. Check it in Settings.",
                     _config.WatchFolders.FirstOrDefault(f => !Directory.Exists(f)) ?? ""),
-                ToastKind.NotScanned, OpenSettings);
+                ToastKind.NotScanned, "settings", "folder");
+        if (!missing && _toldFolderMissing) Toasts.Remove("folder");
+        if (_scans.Status.Waiting == 0) Toasts.Remove("notchecked");   // solved by itself
         _toldFolderMissing = missing;
     }
 
@@ -373,7 +386,7 @@ public class TrayAppContext : ApplicationContext
         _updatePage = update.Page;
         _miUpdate.Text = Loc.T("Get version {0}...", update.Version);
         _miUpdate.Visible = true;
-        ShowBalloon(Loc.T("VT Watcher {0} is available", update.Version), Loc.T("Click to open the download page."), ToastKind.Info, OpenUpdatePage);
+        ShowBalloon(Loc.T("VT Watcher {0} is available", update.Version), Loc.T("Click to open the download page."), ToastKind.Info, update.Page);
     }
 
     private void OpenUpdatePage()
@@ -382,9 +395,30 @@ public class TrayAppContext : ApplicationContext
         catch (Exception ex) { Logger.Log($"Could not open the update page: {ex.Message}"); }
     }
 
-    /// <summary>Toasts come from the one permanent tray icon (a NotifyIcon per toast showed up as extra icons).</summary>
-    public static void ShowBalloon(string title, string text, ToastKind kind = ToastKind.Info, Action? click = null) =>
-        _toasts?.Show(title, text, kind, click);
+    /// <summary>
+    /// open: window shown on click, or a https link. keep: leave it in the notification center; by default only
+    /// for results that need attention. The rest are balloons that vanish, so the center never fills up.
+    /// True if it was kept.
+    /// </summary>
+    public static bool ShowBalloon(string title, string text, ToastKind kind = ToastKind.Info, string open = "history",
+        string? tag = null, string? link = null, bool? keep = null)
+    {
+        bool stays = keep ?? (kind is ToastKind.Malicious or ToastKind.Suspicious or ToastKind.NotScanned);
+        if (stays && Toasts.Show(title, text, kind, open, tag, link)) return true;
+        _toasts?.Show(title, text, kind, () => _instance?.Open(open));
+        return false;
+    }
+
+    private void Open(string target)
+    {
+        switch (target.Trim('/').ToLowerInvariant())
+        {
+            case "settings": OpenSettings(); break;
+            case "quarantine": OpenQuarantine(); break;
+            case var t when t.StartsWith("https:"): OpenUpdatePage(); break;
+            default: OpenHistory(); break;
+        }
+    }
 
     private static Icon LoadEmbeddedIcon(bool alert = false)
     {
