@@ -44,6 +44,10 @@ The tests use a fake VirusTotal server and a temporary folder.
 
 ## License
 
-[MIT](LICENSE). The Inter font is included under its [own license](Fonts/Inter-LICENSE.txt).
+Copyright (C) 2026 Gabriel Barault
+
+VT Watcher is free software: you can redistribute it and/or modify it under the terms of the [GNU General Public License](LICENSE), version 3 or (at your option) any later version. It comes with no warranty.
+
+The Inter font is included under its [own license](Fonts/Inter-LICENSE.txt).
 
 Not affiliated with VirusTotal.
