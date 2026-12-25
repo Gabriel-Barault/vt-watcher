@@ -21,7 +21,7 @@ Needs 64-bit Windows 10 (1809) or later.
 - Watches up to five folders.
 - Can move dangerous files to quarantine (off by default).
 - Adds "Scan with VT Watcher" to the right-click menu.
-- Tells you when a new version is available. It never installs anything by itself.
+- Updates itself when you click **Update now**. It never installs anything without asking, and refuses an installer that is not signed with the project's own update key.
 
 ![Settings](docs/settings.png)
 

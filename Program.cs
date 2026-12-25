@@ -49,7 +49,7 @@ internal static class Program
         }
         if (quit) return;
 
-        var context = new TrayAppContext(showWindow: !startup && scan == null && open == null);
+        var context = new TrayAppContext(showWindow: !startup && scan == null && open == null, updated: args.Contains("--updated"));
         ScanPipe.Listen(context.Request);
         if ((scan ?? open) is { } request) context.Request(request);
         ThreadPool.RegisterWaitForSingleObject(showSignal, (_, _) => context.RequestSettings(), null, -1, false);

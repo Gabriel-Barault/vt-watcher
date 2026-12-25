@@ -16,4 +16,18 @@ if (-not $iscc) { throw 'Inno Setup 6 not found: winget install JRSoftware.InnoS
 if ($LASTEXITCODE) { throw 'Publish failed (is VTWatcher.exe running from the publish folder?)' }
 & $iscc /Qp "$PSScriptRoot\VTWatcher.iss"
 if ($LASTEXITCODE) { throw 'Installer build failed.' }
+
+# update.json lets installed copies verify this installer. The key lives in the Windows key store of the account that
+# publishes releases and cannot be exported. Without it, users have to download the installer by hand.
+$setup = "$root\dist\VTWatcher-Setup.exe"
+$manifest = "$root\dist\update.json"
+Remove-Item $manifest -ErrorAction SilentlyContinue
+if ([Security.Cryptography.CngKey]::Exists('VTWatcherUpdate')) {
+    $version = ([xml](Get-Content "$root\VTWatcherApp.csproj")).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+    $sha = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+    $ec = New-Object Security.Cryptography.ECDsaCng ([Security.Cryptography.CngKey]::Open('VTWatcherUpdate'))
+    $ec.HashAlgorithm = [Security.Cryptography.CngAlgorithm]::Sha256
+    $signature = [Convert]::ToBase64String($ec.SignData([Text.Encoding]::UTF8.GetBytes("vt-watcher|$version|$sha")))
+    [IO.File]::WriteAllText($manifest, (@{ version = $version; sha256 = $sha; signature = $signature } | ConvertTo-Json))
+} else { Write-Warning 'No signing key on this account: update.json was not made, so the app cannot install this release by itself.' }
 Get-Item "$root\dist\VTWatcher-Setup.exe" | Select-Object FullName, Length

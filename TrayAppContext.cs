@@ -16,8 +16,7 @@ public class TrayAppContext : ApplicationContext
     private readonly System.Windows.Forms.Timer _updateTimer = new() { Interval = 60_000 };
     private readonly HashSet<string> _asking = new();
     private readonly ToolStripItem _miUpdate;
-    private Version? _announced;
-    private string _updatePage = "";
+    private Update? _update;
     private bool _toldFolderMissing, _alert;
     private readonly System.Windows.Forms.Timer _seenTimer = new() { Interval = 3000 };
     private readonly List<string> _uploading = new(), _waitingFor = new();
@@ -33,7 +32,7 @@ public class TrayAppContext : ApplicationContext
     // chance of a stale/ghost tray icon surviving an abnormal shutdown.
     public static NotifyIcon? ActiveTrayIcon { get; private set; }
 
-    public TrayAppContext(bool showWindow = false)
+    public TrayAppContext(bool showWindow = false, bool updated = false)
     {
         _appIcon = LoadEmbeddedIcon();
         _alertIcon = LoadEmbeddedIcon(alert: true);
@@ -51,8 +50,8 @@ public class TrayAppContext : ApplicationContext
         var miHistory = menu.Items.Add("", null, (s, e) => OpenHistory());
         var miQuarantine = menu.Items.Add("", null, (s, e) => OpenQuarantine());
         var miLog = menu.Items.Add("", null, (s, e) => OpenLog());
-        _miUpdate = menu.Items.Add("", null, (s, e) => OpenUpdatePage());
-        _miUpdate.Visible = false;
+        _miUpdate = menu.Items.Add("", null, async (s, e) => await CheckForUpdateAsync(asked: true));
+        _miUpdate.Visible = UpdateChecker.Repo.Length > 0;
         menu.Items.Add(new ToolStripSeparator());
         var miExit = menu.Items.Add("", null, (s, e) => ExitApp());
         void MenuText()
@@ -60,7 +59,7 @@ public class TrayAppContext : ApplicationContext
             miSettings.Text = Loc.T("Settings...");
             miHistory.Text = Loc.T("Scan History...");
             miQuarantine.Text = Loc.T("Quarantine...");
-            if (_announced != null) _miUpdate.Text = Loc.T("Get version {0}...", _announced);
+            _miUpdate!.Text = _update != null ? Loc.T("Update to version {0}...", _update.Version) : Loc.T("Check for updates...");
             miLog.Text = Loc.T("Open Log");
             miExit.Text = Loc.T("Exit");
         }
@@ -103,9 +102,10 @@ public class TrayAppContext : ApplicationContext
         Loc.Changed += () => { ExplorerMenu.Apply(_config.ExplorerMenu); OnStateChanged(); };
 
         // First check after a minute, so it never competes with login; then daily.
-        _updateTimer.Tick += async (s, e) => { _updateTimer.Interval = 24 * 60 * 60 * 1000; await CheckForUpdateAsync(); };
+        _updateTimer.Tick += async (s, e) => { _updateTimer.Interval = 24 * 60 * 60 * 1000; UpdateChecker.CleanUp(); await CheckForUpdateAsync(asked: false); };
         _updateTimer.Start();
 
+        if (updated) ShowBalloon("VT Watcher", Loc.T("Updated to version {0}.", UpdateChecker.CurrentText));
         if (showWindow || !_config.HasApiKey())
         {
             OpenSettings();
@@ -198,6 +198,7 @@ public class TrayAppContext : ApplicationContext
     private void ExitApp()
     {
         _scans.Dispose();
+        BalloonNative.Clear(_trayIcon);
         _trayIcon.Visible = false;
         Application.Exit();
     }
@@ -379,24 +380,33 @@ public class TrayAppContext : ApplicationContext
         _toldFolderMissing = missing;
     }
 
-    private async Task CheckForUpdateAsync()
+    /// <summary>Daily check: speaks up once per new version. From the menu: always answers.</summary>
+    private async Task CheckForUpdateAsync(bool asked)
     {
-        if (await UpdateChecker.CheckAsync() is not { } update || update.Version == _announced) return;
-        _announced = update.Version;
-        _updatePage = update.Page;
-        _miUpdate.Text = Loc.T("Get version {0}...", update.Version);
-        _miUpdate.Visible = true;
-        ShowBalloon(Loc.T("VT Watcher {0} is available", update.Version), Loc.T("Click to open the download page."), ToastKind.Info, update.Page);
-    }
-
-    private void OpenUpdatePage()
-    {
-        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(_updatePage) { UseShellExecute = true }); }
-        catch (Exception ex) { Logger.Log($"Could not open the update page: {ex.Message}"); }
+        if (asked && _update != null) { UpdateDialog.Show(_update); return; }
+        try
+        {
+            var update = await UpdateChecker.CheckAsync();
+            if (update == null)
+            {
+                if (asked) UpdateDialog.Message(Loc.T("VT Watcher is up to date"), Loc.T("You have the latest version, {0}.", UpdateChecker.CurrentText), warning: false);
+                return;
+            }
+            bool isNew = update.Version != _update?.Version;
+            _update = update;
+            _miUpdate.Text = Loc.T("Update to version {0}...", update.Version);
+            if (asked) UpdateDialog.Show(update);
+            else if (isNew) ShowBalloon(Loc.T("VT Watcher {0} is available", update.Version), Loc.T("Click to update."), ToastKind.Info, "update");
+        }
+        catch (Exception ex)
+        {
+            Logger.Log($"Update check failed: {ex.Message}");
+            if (asked) UpdateDialog.Message(Loc.T("Could not check for updates"), Loc.T("GitHub can't be reached right now. Try again later."), warning: true);
+        }
     }
 
     /// <summary>
-    /// open: window shown on click, or a https link. keep: leave it in the notification center; by default only
+    /// open: window shown on click. keep: leave it in the notification center; by default only
     /// for results that need attention. The rest are balloons that vanish, so the center never fills up.
     /// True if it was kept.
     /// </summary>
@@ -415,7 +425,7 @@ public class TrayAppContext : ApplicationContext
         {
             case "settings": OpenSettings(); break;
             case "quarantine": OpenQuarantine(); break;
-            case var t when t.StartsWith("https:"): OpenUpdatePage(); break;
+            case "update": _ = CheckForUpdateAsync(asked: true); break;
             default: OpenHistory(); break;
         }
     }

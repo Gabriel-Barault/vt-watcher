@@ -157,7 +157,6 @@ public static class Loc
 
         // 1.1
         ["Quarantine..."] = "Quarantaine...",
-        ["Get version {0}..."] = "Obtenir la version {0}...",
         [".exe, .msi, .scr  (programs, always scanned)"] = ".exe, .msi, .scr  (programmes, toujours analysés)",
         [".bat, .cmd, .ps1, .vbs, .js, .lnk  (scripts and shortcuts, not in subfolders)"] = ".bat, .cmd, .ps1, .vbs, .js, .lnk  (scripts et raccourcis, hors sous-dossiers)",
         [".iso  (disc images)"] = ".iso  (images disque)",
@@ -228,7 +227,6 @@ public static class Loc
         ["VirusTotal doesn't know {0}"] = "VirusTotal ne connaît pas {0}",
         ["To scan it, it has to be uploaded. Uploaded files can be seen by VirusTotal's partners and customers, so don't upload private documents."] = "Pour l'analyser, il faut l'envoyer. Les partenaires et clients de VirusTotal peuvent voir les fichiers envoyés\u00A0: n'envoyez pas de documents privés.",
         ["VT Watcher {0} is available"] = "VT Watcher {0} est disponible",
-        ["Click to open the download page."] = "Cliquez pour ouvrir la page de téléchargement.",
         ["VirusTotal needs more time. You'll be told when the result is in."] = "VirusTotal a besoin de plus de temps. Vous serez averti du résultat.",
         ["Scanning {0}"] = "Analyse de {0}",
         ["You'll be told when the result is in."] = "Vous serez averti du résultat.",
@@ -253,5 +251,23 @@ public static class Loc
 
         // 1.2
         ["VirusTotal report"] = "Rapport VirusTotal",
+
+        // 1.2
+        ["Update now"] = "Mettre à jour",
+        ["Open the download page"] = "Ouvrir la page de téléchargement",
+        ["What's new"] = "Nouveautés",
+        ["Later"] = "Plus tard",
+        ["You have version {0}. The app closes for a moment and starts again. Your settings and history are kept."] = "Vous avez la version {0}. L'application se ferme un instant puis redémarre. Vos paramètres et l'historique sont conservés.",
+        ["Downloading version {0}..."] = "Téléchargement de la version {0}...",
+        ["The update was not installed"] = "La mise à jour n'a pas été installée",
+        ["Nothing was changed. You can try again later."] = "Rien n'a été modifié. Vous pourrez réessayer plus tard.",
+        ["VT Watcher is up to date"] = "VT Watcher est à jour",
+        ["You have the latest version, {0}."] = "Vous avez la dernière version, {0}.",
+        ["Update to version {0}..."] = "Mettre à jour vers la version {0}...",
+        ["Check for updates..."] = "Rechercher des mises à jour...",
+        ["Click to update."] = "Cliquez pour mettre à jour.",
+        ["Could not check for updates"] = "Impossible de rechercher des mises à jour",
+        ["GitHub can't be reached right now. Try again later."] = "GitHub est injoignable pour le moment. Réessayez plus tard.",
+        ["Updated to version {0}."] = "Mis à jour vers la version {0}.",
     };
 }

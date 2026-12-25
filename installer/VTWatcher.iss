@@ -78,6 +78,30 @@ begin
   Sleep(500);
 end;
 
+var
+  Installed: Boolean;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    Installed := True;
+end;
+
+procedure DeinitializeSetup();
+var
+  Code: Integer;
+  Args: String;
+begin
+  { Update started by the app itself: bring it back, also when the update failed, or nothing would be watching. }
+  if ExpandConstant('{param:RELAUNCH|0}') = '1' then
+  begin
+    Args := '--startup';
+    if Installed then
+      Args := Args + ' --updated';
+    Exec(ExpandConstant('{localappdata}\Programs\{#AppName}\{#AppExe}'), Args, '', SW_SHOWNORMAL, ewNoWait, Code);
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   StopApp();

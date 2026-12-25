@@ -430,9 +430,40 @@ static class Tests
         Vt.Release = ("v1.1.0", "https://github.com/me/app/releases/tag/v1.1.0");
         Check(UpdateChecker.CheckAsync().Result == null, "same version: nothing");
         Vt.Release = ("v1.2", "https://github.com/me/app/releases/tag/v1.2");
-        Check(UpdateChecker.CheckAsync().Result?.Version == new Version(1, 2), "newer version found");
+        Check(UpdateChecker.CheckAsync().Result?.Version == new Version(1, 2, 0), "newer version found");
         Vt.Release = ("v9.0", "https://evil.example/x");
-        Check(UpdateChecker.CheckAsync().Result == null, "foreign download page refused");
+        bool refused = false;
+        try { UpdateChecker.CheckAsync().Wait(); } catch (AggregateException) { refused = true; }
+        Check(refused, "foreign download page refused");
+
+        // Download: only a signed, matching, newer installer gets through.
+        using var ec = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var q = ec.ExportParameters(false).Q;
+        var realKey = UpdateChecker.PublicKey;
+        Check(Convert.FromBase64String(realKey).Length == 64, "real public key present");
+        UpdateChecker.SiteBase = Vt.Url;
+        var setup = Encoding.UTF8.GetBytes("installer 1.2"); var sha = Convert.ToHexString(SHA256.HashData(setup)).ToLowerInvariant();
+        string Manifest(string version, string hash) => System.Text.Json.JsonSerializer.Serialize(new
+            { version, sha256 = hash, signature = Convert.ToBase64String(ec.SignData(Encoding.UTF8.GetBytes(UpdateChecker.SignedText(version, hash)), HashAlgorithmName.SHA256)) });
+        Vt.Release = ("v1.2.0", Vt.Url + "/me/app/releases/tag/v1.2.0");
+        Vt.Files["/me/app/setup"] = setup;
+        string? Try(string manifest)
+        {
+            Vt.Files["/me/app/manifest"] = Encoding.UTF8.GetBytes(manifest);
+            var u = UpdateChecker.CheckAsync().Result!;
+            try { return UpdateChecker.DownloadAsync(u, null, default).Result; } catch (AggregateException) { return null; }
+        }
+        Check(Try(Manifest("1.2.0", sha)) == null, "signed with another key: refused");
+        UpdateChecker.PublicKey = Convert.ToBase64String(q.X!.Concat(q.Y!).ToArray());
+        var ok = Try(Manifest("1.2.0", sha));
+        Check(ok != null && File.ReadAllBytes(ok).SequenceEqual(setup), "genuine update downloaded");
+        UpdateChecker.CleanUp();
+        Check(!File.Exists(ok), "installer cleaned up");
+        Check(Try(Manifest("1.1.5", sha)) == null, "older signed version passed off as new: refused");
+        Check(Try(Manifest("1.2.0", sha).Replace(sha, Sha("other"))) == null, "edited manifest: refused");
+        Vt.Files["/me/app/setup"] = Encoding.UTF8.GetBytes("evil installer");
+        Check(Try(Manifest("1.2.0", sha)) == null && Directory.GetFiles(AppPaths.File("updates")).Length == 0, "swapped installer: refused and deleted");
+        UpdateChecker.PublicKey = realKey; UpdateChecker.SiteBase = "https://github.com";
         UpdateChecker.Repo = "";
     }
 
@@ -622,6 +653,7 @@ sealed class FakeVt
     public readonly ConcurrentQueue<string> Uploads = new();
     public volatile int Force, PollsUntilDone, AnalysisTotal, BigUploads, Requests;
     public (string Tag, string Page) Release;
+    public readonly ConcurrentDictionary<string, byte[]> Files = new();
     int _polls;
 
     public FakeVt()
@@ -641,7 +673,8 @@ sealed class FakeVt
         Interlocked.Increment(ref Requests);
         var path = c.Request.Url!.AbsolutePath;
         if (Force != 0) { Reply(c, Force, "{}"); return; }
-        if (path.StartsWith("/repos/")) { Reply(c, 200, $"{{\"tag_name\":\"{Release.Tag}\",\"html_url\":\"{Release.Page}\"}}"); return; }
+        if (path.StartsWith("/repos/")) { Reply(c, 200, $"{{\"tag_name\":\"{Release.Tag}\",\"html_url\":\"{Release.Page}\",\"assets\":[{{\"name\":\"update.json\",\"browser_download_url\":\"{Url}/me/app/manifest\"}},{{\"name\":\"VTWatcher-Setup.exe\",\"browser_download_url\":\"{Url}/me/app/setup\"}}]}}"); return; }
+        if (Files.TryGetValue(path, out var bytes)) { c.Response.OutputStream.Write(bytes); c.Response.Close(); return; }
         if (c.Request.HttpMethod == "POST")
         {
             using var ms = new MemoryStream(); c.Request.InputStream.CopyTo(ms);

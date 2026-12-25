@@ -32,7 +32,10 @@ internal static class BalloonNative
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool Shell_NotifyIconW(uint message, ref NOTIFYICONDATA data);
 
-    public static bool TryShow(NotifyIcon tray, string title, string text, Icon icon)
+    /// <summary>Takes down a balloon on screen. Without this, quitting while one is visible leaves it stuck there.</summary>
+    public static void Clear(NotifyIcon tray) => TryShow(tray, "", "", null);
+
+    public static bool TryShow(NotifyIcon tray, string title, string text, Icon? icon)
     {
         try
         {
@@ -51,8 +54,8 @@ internal static class BalloonNative
                 szTip = "",
                 szInfo = Fit(text, 255),
                 szInfoTitle = Fit(title, 63),
-                dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON,
-                hBalloonIcon = icon.Handle
+                dwInfoFlags = icon == null ? 0 : NIIF_USER | NIIF_LARGE_ICON,
+                hBalloonIcon = icon?.Handle ?? IntPtr.Zero
             };
             return Shell_NotifyIconW(NIM_MODIFY, ref data);
         }

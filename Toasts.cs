@@ -52,7 +52,7 @@ public static class Toasts
     public static void Clear() { try { ToastNotificationManager.History.Clear(AppId); } catch { /* nothing to clear */ } }
 
     /// <summary>
-    /// False if Windows did not take it, so the caller can fall back. open is a window name or a https link.
+    /// False if Windows did not take it, so the caller can fall back. open is a window name.
     /// A new notification with the same tag replaces the old one.
     /// </summary>
     public static bool Show(string title, string text, ToastKind kind, string open, string? tag, string? link)
@@ -61,7 +61,7 @@ public static class Toasts
         try
         {
             static string X(string s) => SecurityElement.Escape(new string(s.Where(c => c >= ' ' || c == '\n').ToArray()));
-            string launch = open.StartsWith("https://") ? open : Scheme + open;
+            string launch = Scheme + open;
             var button = string.IsNullOrEmpty(link) ? ""
                 : $"<actions><action content=\"{X(Loc.T("VirusTotal report"))}\" activationType=\"protocol\" arguments=\"{X(link)}\"/></actions>";
             var doc = new XmlDocument();
