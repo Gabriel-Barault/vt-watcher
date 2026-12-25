@@ -36,7 +36,7 @@ static class Tests
             RateLimiter.MaxPerWindow = 100000;
             foreach (var t in new Action[] { Baseline, NewFile, RenamedDownload, Refused, MovedFolder, CatchUp, Offline, BadKeyAndQuota, NoKey, SlowScan,
                 RestartKeepsQueue, FreshReportWithoutResults, NoEngineResult, FolderMissing, NewTypesDontUploadOldFiles, Scripts, Zips, LockedZip,
-                Large, TooLarge, Consent, QuarantineOff, QuarantineOn, QuarantineLocked, QuarantineChanged, Upgrade, Updates }) Run(t);
+                Large, TooLarge, Consent, QuarantineOff, QuarantineOn, QuarantineLocked, QuarantineChanged, Upgrade, Updates, KeyCheck, StillChecking, Unseen, Vendors, TwoFolders, DriveComesBack, KnownFrom11 }) Run(t);
             if (args.Length > 0) Screens(args[0]);
         }
         finally { try { Directory.Delete(Root, true); } catch { } }
@@ -68,7 +68,7 @@ static class Tests
 
     static AppConfig Cfg(string key = "k")
     {
-        var c = new AppConfig { WatchFolder = Dir, ConfigVersion = 2 };
+        var c = new AppConfig { WatchFolders = new() { Dir }, ConfigVersion = 2 };
         c.SetApiKeyPlain(key);
         return c;
     }
@@ -414,7 +414,8 @@ static class Tests
         File.WriteAllText(AppPaths.File("config.json"), "{\"ApiKeyEncrypted\":\"abc\",\"WatchFolder\":\"C:\\\\X\",\"Extensions\":[\".exe\"],\"ThemeMode\":\"Dark\"}");
         File.WriteAllText(AppPaths.File("history.json"), "[{\"FileName\":\"o.exe\",\"Status\":\"Clean\",\"Total\":70}]");
         var c = AppConfig.Load();
-        Check(c is { ApiKeyEncrypted: "abc", WatchFolder: @"C:\X", ThemeMode: ThemeMode.Dark, QuarantineDangerous: false } && c.Extensions.Contains(".zip"), "1.0 settings kept, new types on");
+        Check(c is { ApiKeyEncrypted: "abc", StartWithWindows: true, ThemeMode: ThemeMode.Dark, QuarantineDangerous: false } && c.Extensions.Contains(".zip"), "1.0 settings kept, new types on");
+        Check(c.WatchFolders.Single() == @"C:\X", "1.0 folder carried over");
         Check(HistoryStore.Load().Single().VerdictText.Contains("0/70"), "1.0 history readable");
         c.Extensions = new() { ".exe" }; c.Save();
         Check(AppConfig.Load().Extensions.Count == 1, "later choices are respected");
@@ -433,6 +434,98 @@ static class Tests
         Vt.Release = ("v9.0", "https://evil.example/x");
         Check(UpdateChecker.CheckAsync().Result == null, "foreign download page refused");
         UpdateChecker.Repo = "";
+    }
+
+    static void KeyCheck()
+    {
+        Check(new VtClient("k").CheckKeyAsync().Result == true, "good key accepted");
+        Vt.Force = 401; Check(new VtClient("k").CheckKeyAsync().Result == false, "bad key rejected");
+        Vt.Force = 429; Check(new VtClient("k").CheckKeyAsync().Result == null, "over quota is not called a bad key");
+        VtClient.ApiBase = "http://localhost:9";
+        try { Check(new VtClient("k").CheckKeyAsync().Result == null, "offline is not called a bad key"); } finally { VtClient.ApiBase = Vt.Url; }
+    }
+
+    static void StillChecking()
+    {
+        Vt.Known[Sha("known")] = (0, 70);
+        using var s = Go();
+        var told = new ConcurrentQueue<string>();
+        s.Uploading += told.Enqueue;
+        Put("known.exe", "known"); Put("unknown.exe", "unknown");
+        Check(Wait(() => Done.Count == 2) && told.SequenceEqual(new[] { "unknown.exe" }), "told to wait only for the unknown file, once");
+    }
+
+    static void Unseen()
+    {
+        Vt.Known[Sha("bad")] = (40, 70); Vt.Known[Sha("ok")] = (0, 70);
+        using var s = Go();
+        Put("ok.exe", "ok");
+        Check(Wait(() => Done.Count == 1) && !HistoryStore.HasUnseen(), "a clean file raises no alert");
+        Put("bad.exe", "bad");
+        Check(Wait(() => Done.Count == 2) && HistoryStore.HasUnseen(), "DANGER stays marked until seen");
+        HistoryStore.MarkSeen();
+        Check(!HistoryStore.HasUnseen() && HistoryStore.Load().Count == 2, "seen");
+    }
+
+    static void Vendors()
+    {
+        ScanResult R(params string[] engines) => new() { Total = 70, Hits = engines.Select(e => new EngineHit { EngineName = e, Category = "malicious" }).ToList() };
+        Check(VerdictClassifier.Classify(R("McAfeeD")).Tier == VerdictTier.Suspicious, "McAfeeD counts as a major vendor");
+        Check(VerdictClassifier.Classify(R("Bkav")).Tier == VerdictTier.LowConfidence, "a minor engine alone does not");
+    }
+
+    static void TwoFolders()
+    {
+        var second = Path.Combine(Root, "second"); Directory.CreateDirectory(second);
+        using (Go()) { }
+        File.WriteAllText(Path.Combine(second, "old.exe"), "old"); Put("new.exe", "one"); 
+        Vt.Known[Sha("one")] = Vt.Known[Sha("two")] = (0, 70);
+        var c = Cfg(); c.WatchFolders.Add(second);
+        using var s = Go(c);
+        Check(Wait(() => Done.Count == 1) && Done.First().E.FileName == "new.exe", "adding a folder still catches up on the first");
+        File.WriteAllText(Path.Combine(second, "two.exe"), "two");
+        Check(Wait(() => Done.Count == 2) && Done.Last().E.FullPath.StartsWith(second), "second folder is watched");
+        Check(HistoryStore.Load().All(e => e.FileName != "old.exe") && Vt.Uploads.IsEmpty, "its old files are left alone");
+    }
+
+    static void DriveComesBack()
+    {
+        var usb = Path.Combine(Root, "usb"); var away = Path.Combine(Root, "usb-away");
+        Directory.CreateDirectory(usb);
+        File.WriteAllText(Path.Combine(usb, "old.exe"), "old");
+        var c = Cfg(); c.WatchFolders.Add(usb);
+        using (Go(c)) { }
+        Directory.Move(usb, away);
+        var never = Path.Combine(Root, "never"); c.WatchFolders.Add(never);
+        Vt.Known[Sha("still")] = (0, 70);
+        using var s = Go(c, settle: false);
+        Check(Wait(() => s.Status.State == WatchState.FolderMissing), "missing folder reported");
+        Thread.Sleep(500);
+        Put("a.exe", "still");
+        Check(Wait(() => Done.Count == 1), "the other folder is still watched");
+        Directory.Move(away, usb);
+        var filled = never + "-tmp"; Directory.CreateDirectory(filled); File.WriteAllText(Path.Combine(filled, "x.exe"), "x"); Directory.Move(filled, never);
+        Check(Wait(() => s.Status.State == WatchState.Active), "active again");
+        Thread.Sleep(900);
+        Check(Done.Count == 1 && Vt.Uploads.IsEmpty, "files on a returning or first-seen drive are not taken for downloads");
+    }
+
+    static void KnownFrom11()
+    {
+        Put("k.exe", "k");
+        Directory.CreateDirectory(AppPaths.DataDir);
+        var i = new FileInfo(Path.Combine(Dir, "k.exe"));
+        File.WriteAllText(AppPaths.File("known.json"), System.Text.Json.JsonSerializer.Serialize(new
+        {
+            Scope = new { Folder = Dir, Subfolders = true, Extensions = FileTypes.Defaults() },
+            Files = new Dictionary<string, string> { [i.FullName] = $"{i.Length}|{i.LastWriteTimeUtc.Ticks}" }
+        }));
+        Vt.Known[Sha("during update")] = (0, 70);
+        Put("n.exe", "during update");
+        using var s = Go();
+        Check(Wait(() => Done.Count == 1) && Done.First().E.FileName == "n.exe", "1.1 list of known files still works");
+        Thread.Sleep(300);
+        Check(Done.Count == 1, "without rescanning");
     }
 
     // ---------- pictures ----------
@@ -459,13 +552,20 @@ static class Tests
         {
             var p = Path.Combine(Root, n); File.WriteAllText(p, n); Quarantine.Add(p, Sha(n), "Malicious", "");
         }
-        var icon = (Icon)typeof(TrayAppContext).GetMethod("LoadEmbeddedIcon", BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, null)!;
+        var icon = (Icon)typeof(TrayAppContext).GetMethod("LoadEmbeddedIcon", BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, new object[] { false })!;
+        using (var alert = (Icon)typeof(TrayAppContext).GetMethod("LoadEmbeddedIcon", BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, new object[] { true })!)
+        using (var pair = new Bitmap(330, 160)) using (var g = Graphics.FromImage(pair))
+        {
+            g.Clear(Color.FromArgb(32, 32, 32));
+            g.DrawImage(icon.ToBitmap(), 0, 0, 160, 160); g.DrawImage(alert.ToBitmap(), 170, 0, 160, 160);
+            pair.Save($"{outDir}/tray.png");
+        }
         foreach (var theme in new[] { ThemeMode.Light, ThemeMode.Dark })
             foreach (var lang in new[] { AppLanguage.English, AppLanguage.French })
             {
                 Theme.SetMode(theme); Loc.SetMode(lang);
                 var tag = $"{theme}-{lang}".ToLowerInvariant();
-                var cfg = Cfg(); cfg.QuarantineDangerous = true; cfg.WatchFolder = @"C:\Users\vm\Downloads";
+                var cfg = Cfg(); cfg.QuarantineDangerous = true; cfg.WatchFolders = new() { @"C:\Users\vm\Downloads", @"D:\Shared" };
                 using var set = new SettingsForm(cfg, icon, () => (VerdictTier.Suspicious, Loc.N(2, "{0} file waiting", "{0} files waiting", 2)));
                 Shot(set, $"{outDir}/settings-{tag}.png", f =>
                 {

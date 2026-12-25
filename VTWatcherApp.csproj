@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>VTWatcher</AssemblyName>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <!-- "owner/name" of the PUBLIC GitHub repo whose releases announce updates. Empty = no update check. -->
     <UpdateRepo>Gabriel-Barault/vt-watcher</UpdateRepo>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>

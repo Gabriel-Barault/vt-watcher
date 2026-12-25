@@ -7,11 +7,16 @@ public class SettingsForm : Form
     public event Action? SettingsSaved;
 
     private FieldBox _apiKeyBox = null!;
-    private FieldBox _folderBox = null!;
+    private const int MaxFolders = 5;
+    private readonly List<(TableLayoutPanel Row, FieldBox Box, RoundedButton Remove)> _folderRows = new();
+    private readonly List<string> _folders = new();
+    private RoundedButton _addFolder = null!, _saveBtn = null!;
+    private Action _fit = () => { };
+    private bool _checkingKey;
     private ThemedCheckBox _subfoldersCheck = null!;
     private ThemedCheckBox _extExe = null!;
     private ThemedCheckBox _extScripts = null!, _extIso = null!, _extZip = null!;
-    private ToggleSwitch _quarantine = null!, _explorerMenu = null!;
+    private ToggleSwitch _quarantine = null!, _explorerMenu = null!, _startup = null!;
     private readonly Func<(VerdictTier Tier, string Text)> _status;
     private StatusBadge _statusBadge = null!;
     private readonly Dictionary<ThemeMode, RoundedButton> _themeButtons = new();
@@ -115,37 +120,36 @@ public class SettingsForm : Form
         watchCard.Controls.Add(Section("Monitoring"));
 
         var folderCaption = Theme.MakeLabel("", TextRole.Caps);
-        Loc.Bind(folderCaption, "Folder to watch");
+        Loc.Bind(folderCaption, "Folders to watch");
         folderCaption.Margin = new Padding(0, 12, 0, 8);
         watchCard.Controls.Add(folderCaption);
 
-        var folderRow = new TableLayoutPanel
+        // All rows exist from the start and are only shown or hidden: controls added after autoscaling
+        // would keep their unscaled margins on a high-DPI screen.
+        for (int i = 0; i < MaxFolders; i++)
         {
-            ColumnCount = 2,
-            RowCount = 1,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Dock = DockStyle.Fill,
-            Margin = new Padding(0, 0, 0, 12)
-        };
-        folderRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        folderRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        _folderBox = new FieldBox { Margin = new Padding(0, 0, 8, 0) };
-        _folderBox.Box.ReadOnly = true;
-        var browseBtn = new RoundedButton
-        {
-            Kind = ButtonKind.Outline, Margin = new Padding(0), Anchor = AnchorStyles.Left
-        };
-        Loc.Bind(browseBtn, "Browse...");
-        browseBtn.Click += (s, e) =>
-        {
-            using var dlg = new FolderBrowserDialog { SelectedPath = _folderBox.Text };
-            if (dlg.ShowDialog() == DialogResult.OK)
-                _folderBox.Text = dlg.SelectedPath;
-        };
-        folderRow.Controls.Add(_folderBox, 0, 0);
-        folderRow.Controls.Add(browseBtn, 1, 0);
-        watchCard.Controls.Add(folderRow);
+            int index = i;
+            var row = new TableLayoutPanel
+            {
+                ColumnCount = 2, RowCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 8)
+            };
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            var box = new FieldBox { Margin = new Padding(0, 0, 8, 0) };
+            box.Box.ReadOnly = true;
+            var remove = new RoundedButton { Kind = ButtonKind.Outline, Margin = new Padding(0), Anchor = AnchorStyles.Left };
+            Loc.Bind(remove, "Remove");
+            remove.Click += (s, e) => { _folders.RemoveAt(index); ShowFolders(); };
+            row.Controls.Add(box, 0, 0);
+            row.Controls.Add(remove, 1, 0);
+            watchCard.Controls.Add(row);
+            _folderRows.Add((row, box, remove));
+        }
+        _addFolder = new RoundedButton { Kind = ButtonKind.Outline, Margin = new Padding(0, 0, 0, 12), Anchor = AnchorStyles.Left };
+        Loc.Bind(_addFolder, "Add folder...");
+        _addFolder.Click += (s, e) => AddFolder();
+        watchCard.Controls.Add(_addFolder);
 
         _subfoldersCheck = new ThemedCheckBox
         {
@@ -185,6 +189,9 @@ public class SettingsForm : Form
         var menuRow = ToggleRow("Right-click menu", "Adds \"Scan with VT Watcher\" to files in Explorer.", out _explorerMenu);
         menuRow.Margin = new Padding(0, 16, 0, 0);
         protectCard.Controls.Add(menuRow);
+        var startRow = ToggleRow("Start with Windows", "Runs quietly in the tray when you log in.", out _startup);
+        startRow.Margin = new Padding(0, 16, 0, 0);
+        protectCard.Controls.Add(startRow);
         root.Controls.Add(protectCard);
 
         // ---------- Card 4: appearance ----------
@@ -239,6 +246,7 @@ public class SettingsForm : Form
         footer.Controls.Add(actions, 1, 0);
         outer.Controls.Add(footer, 0, 2);
 
+        _saveBtn = saveBtn;
         AcceptButton = saveBtn;
         ResumeLayout(false);
         PerformLayout();
@@ -260,6 +268,7 @@ public class SettingsForm : Form
             CenterToScreen();   // StartPosition centered the pre-resize size; re-center now that the real height is known
         }
         Load += (s, e) => Fit();
+        _fit = () => { if (IsHandleCreated) Fit(); };
 
         void LanguageChanged() { UpdateStatus(); if (IsHandleCreated) Fit(); }   // text lengths differ
         Loc.Changed += LanguageChanged;
@@ -375,19 +384,23 @@ public class SettingsForm : Form
     private void LoadFromConfig()
     {
         _apiKeyBox.Text = _config.GetApiKeyPlain();
-        _folderBox.Text = _config.WatchFolder;
+        _folders.Clear();
+        _folders.AddRange(_config.WatchFolders);
+        ShowFolders();
         _subfoldersCheck.Checked = _config.IncludeSubfolders;
         _extScripts.Checked = FileTypes.Scripts.All(_config.Extensions.Contains);
         _extIso.Checked = FileTypes.DiscImages.All(_config.Extensions.Contains);
         _extZip.Checked = FileTypes.Zips.All(_config.Extensions.Contains);
         _quarantine.Checked = _config.QuarantineDangerous;
         _explorerMenu.Checked = _config.ExplorerMenu;
+        _startup.Checked = _config.StartWithWindows && !StartupEntry.BlockedByUser();
         UpdateStatus();
         UpdateThemeButtons();
     }
 
-    private void SaveAndClose()
+    private async void SaveAndClose()
     {
+        if (_checkingKey) return;
         if (string.IsNullOrWhiteSpace(_apiKeyBox.Text))
         {
             MessageBox.Show(this, Loc.T("Please paste your VirusTotal API key before saving."),
@@ -395,8 +408,34 @@ public class SettingsForm : Form
             return;
         }
 
-        _config.SetApiKeyPlain(_apiKeyBox.Text.Trim());
-        _config.WatchFolder = _folderBox.Text;
+        var key = _apiKeyBox.Text.Trim();
+        if (key != _config.GetApiKeyPlain())
+        {
+            _checkingKey = true;
+            _saveBtn.Enabled = false;
+            _statusBadge.SetTier(VerdictTier.Skipped, Loc.T("Checking the key..."));
+            bool? accepted;
+            try { accepted = await new VtClient(key).CheckKeyAsync(); }
+            catch (Exception ex) { Logger.Log($"Key check: {ex.Message}"); accepted = null; }   // e.g. pasted text that is no valid header
+            _checkingKey = false;
+            if (IsDisposed) return;   // closed with Cancel meanwhile
+            _saveBtn.Enabled = true;
+            UpdateStatus();
+            if (accepted == false)
+            {
+                MessageBox.Show(this, Loc.T("VirusTotal doesn't accept this API key. Copy it again from your VirusTotal profile and paste the whole key."),
+                    Loc.T("API key rejected"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                _apiKeyBox.Box.Focus();
+                _apiKeyBox.Box.SelectAll();
+                return;
+            }
+            if (accepted == null)
+                MessageBox.Show(this, Loc.T("VirusTotal can't be reached right now, so the key could not be checked. It is saved anyway."),
+                    "VT Watcher", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        _config.SetApiKeyPlain(key);
+        _config.WatchFolders = _folders.ToList();
         _config.IncludeSubfolders = _subfoldersCheck.Checked;
 
         var extensions = FileTypes.Programs.ToList();
@@ -405,11 +444,34 @@ public class SettingsForm : Form
         if (_extZip.Checked) extensions.AddRange(FileTypes.Zips);
         _config.QuarantineDangerous = _quarantine.Checked;
         _config.ExplorerMenu = _explorerMenu.Checked;
+        _config.StartWithWindows = _startup.Checked;
+        if (_startup.Checked) StartupEntry.Unblock();
         _config.Extensions = extensions;
 
         _config.Save();
         SettingsSaved?.Invoke();
         Close();
+    }
+
+    private void ShowFolders()
+    {
+        for (int i = 0; i < _folderRows.Count; i++)
+        {
+            var (row, box, remove) = _folderRows[i];
+            row.Visible = i < _folders.Count;
+            box.Text = i < _folders.Count ? _folders[i] : "";
+            remove.Enabled = _folders.Count > 1;   // watching nothing at all makes no sense
+        }
+        _addFolder.Visible = _folders.Count < MaxFolders;
+        _fit();
+    }
+
+    private void AddFolder()
+    {
+        using var dlg = new FolderBrowserDialog { SelectedPath = _folders.LastOrDefault() ?? "" };
+        if (dlg.ShowDialog(this) != DialogResult.OK || _folders.Contains(dlg.SelectedPath, StringComparer.OrdinalIgnoreCase)) return;
+        _folders.Add(dlg.SelectedPath);
+        ShowFolders();
     }
 
     private void TestNotification()

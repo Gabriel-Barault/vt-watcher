@@ -7,6 +7,7 @@ public class TrayAppContext : ApplicationContext
 {
     private readonly NotifyIcon _trayIcon;
     private readonly Icon _appIcon;
+    private readonly Icon _alertIcon;
     private AppConfig _config;
     private readonly ScanService _scans;
     private QuarantineForm? _quarantineForm;
@@ -17,7 +18,11 @@ public class TrayAppContext : ApplicationContext
     private readonly ToolStripItem _miUpdate;
     private Version? _announced;
     private string _updatePage = "";
-    private bool _toldFolderMissing;
+    private bool _toldFolderMissing, _alert;
+    private bool _away = true;   // so a result still unseen from the last session is brought up after a restart
+    private readonly System.Windows.Forms.Timer _remindTimer = new() { Interval = 5000 };
+    private readonly List<string> _uploading = new();
+    private readonly System.Windows.Forms.Timer _uploadingTimer = new() { Interval = 1500 };
     private SettingsForm? _settingsForm;
     private HistoryForm? _historyForm;
     private static ToastQueue? _toasts;
@@ -31,11 +36,12 @@ public class TrayAppContext : ApplicationContext
     public TrayAppContext(bool showWindow = false)
     {
         _appIcon = LoadEmbeddedIcon();
+        _alertIcon = LoadEmbeddedIcon(alert: true);
         _config = AppConfig.Load();
         Theme.SetMode(_config.ThemeMode);
         Loc.SetMode(_config.Language);
 
-        RegisterStartup();
+        StartupEntry.Apply(_config.StartWithWindows);
         ExplorerMenu.Apply(_config.ExplorerMenu);
 
         var menu = new ContextMenuStrip();
@@ -71,7 +77,7 @@ public class TrayAppContext : ApplicationContext
         };
         ActiveTrayIcon = _trayIcon;
         _toasts = new ToastQueue(_trayIcon);
-        _trayIcon.DoubleClick += (s, e) => OpenSettings();
+        _trayIcon.DoubleClick += (s, e) => { if (_alert) OpenHistory(); else OpenSettings(); };
 
         _scans = new ScanService(_config);
         // The scanner raises these on thread-pool threads, but the tray icon and its toasts
@@ -83,6 +89,12 @@ public class TrayAppContext : ApplicationContext
             Loc.T("VirusTotal needs more time. You'll be told when the result is in."), ToastKind.Info, OpenHistory));
         _scans.ConsentNeeded += (id, f) => OnUi(() => OnConsentNeeded(id, f));
         _scans.StateChanged += () => OnUi(OnStateChanged);
+        _scans.Uploading += f => OnUi(() => { _uploading.Add(f); _uploadingTimer.Stop(); _uploadingTimer.Start(); });
+        _uploadingTimer.Tick += (s, e) => ShowUploading();
+        HistoryStore.Changed += () => OnUi(UpdateAlert);
+        UpdateAlert();
+        _remindTimer.Tick += (s, e) => RemindIfBack();
+        _remindTimer.Start();
         _uncheckedTimer.Tick += (s, e) => ShowNotChecked();
         _scans.Start();
         OnStateChanged();
@@ -130,6 +142,7 @@ public class TrayAppContext : ApplicationContext
             _config = AppConfig.Load();
             _scans.UpdateConfig(_config);
             ExplorerMenu.Apply(_config.ExplorerMenu);
+            StartupEntry.Apply(_config.StartWithWindows);
             // A missing folder gets its own toast; don't claim to be watching.
             if (_scans.Status.State != WatchState.FolderMissing)
                 ShowBalloon("VT Watcher", Loc.T("Settings saved. Watching is active."));
@@ -145,11 +158,13 @@ public class TrayAppContext : ApplicationContext
             _historyForm.LoadEntries();
             _historyForm.Show();
             _historyForm.Activate();
+            HistoryStore.MarkSeen();
             return;
         }
 
         _historyForm = new HistoryForm(_appIcon, e => _scans.ScanNow(e.FullPath, e.Id.Length > 0 ? e.Id : null));
         _historyForm.Show();
+        HistoryStore.MarkSeen();
     }
 
     private void OpenQuarantine()
@@ -158,6 +173,7 @@ public class TrayAppContext : ApplicationContext
         _quarantineForm.Show();
         if (_quarantineForm.WindowState == FormWindowState.Minimized) _quarantineForm.WindowState = FormWindowState.Normal;
         _quarantineForm.Activate();
+        HistoryStore.MarkSeen();
     }
 
     private void OpenLog()
@@ -294,14 +310,58 @@ public class TrayAppContext : ApplicationContext
         };
     }
 
+    /// <summary>The toast is gone after seconds; the red icon stays until the result has been looked at, even after a restart.</summary>
+    private void UpdateAlert()
+    {
+        bool unseen = HistoryStore.HasUnseen();
+        if (unseen && _historyForm is { IsDisposed: false } && Form.ActiveForm == _historyForm) { HistoryStore.MarkSeen(); return; }
+        _alert = unseen;
+        _trayIcon.Icon = unseen ? _alertIcon : _appIcon;
+        ShowTrayText();
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct LASTINPUTINFO { public uint cbSize, dwTime; }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+
+    /// <summary>
+    /// Windows 11 hides tray icons behind the arrow by default, so the red icon is not enough: when someone
+    /// comes back after 2 minutes away, show the unseen DANGER result again.
+    /// </summary>
+    private void RemindIfBack()
+    {
+        var info = new LASTINPUTINFO { cbSize = 8 };
+        if (!GetLastInputInfo(ref info)) return;
+        if (unchecked((uint)Environment.TickCount - info.dwTime) > 120_000) { _away = true; return; }
+        if (!_away) return;
+        _away = false;
+        if (!_alert || HistoryStore.Load().FirstOrDefault(e => e.Unseen) is not { } entry) return;
+        ShowBalloon(Loc.T("DANGER: {0}", entry.FileName), Loc.T(Quarantine.Contains(entry.QuarantineId)
+            ? "It is in quarantine, so it can't run. Click to see the details."
+            : "DO NOT RUN IT. You haven't looked at this result yet. Click to see the details."), ToastKind.Malicious, OpenHistory);
+    }
+
+    private void ShowTrayText() => _trayIcon.Text = "VT Watcher - "
+        + (_alert ? Loc.T("DANGER found, open the scan history") : DescribeStatus().Item2);
+
+    private void ShowUploading()
+    {
+        _uploadingTimer.Stop();
+        if (_uploading.Count == 0) return;
+        ShowBalloon(_uploading.Count == 1 ? Loc.T("Still checking {0}", _uploading[0]) : Loc.T("Still checking {0} files", _uploading.Count),
+            Loc.T("VirusTotal hasn't seen this before, so it takes a few minutes. Don't open it until you get the result."));
+        _uploading.Clear();
+    }
+
     private void OnStateChanged()
     {
-        var (_, text) = DescribeStatus();
-        _trayIcon.Text = "VT Watcher - " + text;
+        ShowTrayText();
         if (_settingsForm is { IsDisposed: false }) _settingsForm.UpdateStatus();
         bool missing = _scans.Status.State == WatchState.FolderMissing;
         if (missing && !_toldFolderMissing)
-            ShowBalloon(Loc.T("VT Watcher is not watching"), Loc.T("The folder {0} can't be found. Choose another one in Settings.", _config.WatchFolder),
+            ShowBalloon(Loc.T("A folder is not being watched"), Loc.T("{0} can't be found. Check it in Settings.",
+                    _config.WatchFolders.FirstOrDefault(f => !Directory.Exists(f)) ?? ""),
                 ToastKind.NotScanned, OpenSettings);
         _toldFolderMissing = missing;
     }
@@ -326,7 +386,7 @@ public class TrayAppContext : ApplicationContext
     public static void ShowBalloon(string title, string text, ToastKind kind = ToastKind.Info, Action? click = null) =>
         _toasts?.Show(title, text, kind, click);
 
-    private static Icon LoadEmbeddedIcon()
+    private static Icon LoadEmbeddedIcon(bool alert = false)
     {
         var asm = Assembly.GetExecutingAssembly();
         var resourceName = asm.GetManifestResourceNames().First(n => n.EndsWith("vt_icon.png"));
@@ -345,18 +405,14 @@ public class TrayAppContext : ApplicationContext
         // The returned Icon owns a copy of the handle (Icon.FromHandle does NOT),
         // so it must be disposed - acceptable here since it lives for the app's
         // entire lifetime as a single shared instance.
+        if (alert)
+        {
+            // Same red octagon with a cross as the DANGER toast, large enough to notice at tray size.
+            using var g = Graphics.FromImage(resized);
+            using var badge = ToastIcons.Draw(ToastKind.Malicious, 23);
+            g.DrawImage(badge, 9, 9, 23, 23);
+        }
         var hIcon = resized.GetHicon();
         return Icon.FromHandle(hIcon);
-    }
-
-    private static void RegisterStartup()
-    {
-        try
-        {
-            var exePath = Application.ExecutablePath;
-            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true);
-            key?.SetValue("VTWatcherApp", $"\"{exePath}\" --startup");
-        }
-        catch { /* ignore - non fatal */ }
     }
 }

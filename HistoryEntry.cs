@@ -41,6 +41,7 @@ public class HistoryEntry
     public string Failure { get; set; } = "";          // VtFailure name while Status is Error
     public string QuarantineId { get; set; } = "";
     public bool QuarantineFailed { get; set; }
+    public bool Unseen { get; set; }                   // DANGER the user has not looked at yet: keeps the tray icon red
 
     /// <summary>Effective tier: the stored Tier if valid, else derived from legacy Status. Never throws.</summary>
     [JsonIgnore]

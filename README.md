@@ -17,6 +17,8 @@ Needs 64-bit Windows 10 (1809) or later.
 - Scans new programs, scripts, shortcuts, disc images and the programs inside zip files.
 - Explains each verdict: Clean, Low confidence, Review recommended or DANGER.
 - Says so when a file could not be checked, and tries again by itself.
+- Keeps a red mark on its tray icon, and reminds you, until you have seen a DANGER result.
+- Watches up to five folders.
 - Can move dangerous files to quarantine (off by default).
 - Adds "Scan with VT Watcher" to the right-click menu.
 - Tells you when a new version is available. It never installs anything by itself.

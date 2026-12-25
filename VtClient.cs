@@ -51,6 +51,22 @@ public sealed class VtClient
 
     public VtClient(string apiKey) { _apiKey = apiKey; }
 
+    /// <summary>
+    /// True/false = VirusTotal accepts/rejects the key; null = no clear answer (offline, over quota).
+    /// Skips the rate limiter: someone is waiting in front of the Settings window.
+    /// </summary>
+    public async Task<bool?> CheckKeyAsync()
+    {
+        const string eicar = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f";   // the standard harmless test file
+        try
+        {
+            using var _ = await SendAsync(HttpMethod.Get, $"{ApiBase}/files/{eicar}", null, TimeSpan.FromSeconds(10), default,
+                notFoundIsNull: true, limited: false);
+            return true;
+        }
+        catch (VtException ex) { return ex.Failure == VtFailure.BadKey ? false : null; }
+    }
+
     /// <summary>The existing report, or null if VirusTotal has no finished one for this hash.</summary>
     public async Task<ScanResult?> LookupAsync(string sha256, CancellationToken ct)
     {
@@ -119,9 +135,9 @@ public sealed class VtClient
     }
 
     private async Task<JsonDocument?> SendAsync(HttpMethod method, string url, HttpContent? content, TimeSpan timeout,
-        CancellationToken ct, bool notFoundIsNull = false)
+        CancellationToken ct, bool notFoundIsNull = false, bool limited = true)
     {
-        await RateLimiter.WaitAsync(ct);
+        if (limited) await RateLimiter.WaitAsync(ct);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(timeout);
         try

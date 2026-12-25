@@ -28,7 +28,7 @@ public class ScanJob
     public int Attempts;
     public DateTime FirstSeen;
     public DateTime? UploadedAt;
-    public bool ToldNotChecked, ToldPending;
+    public bool ToldNotChecked, ToldPending, ToldUploading;
 
     [System.Text.Json.Serialization.JsonIgnore] public DateTime Next;
     [System.Text.Json.Serialization.JsonIgnore] public bool Running;
@@ -64,7 +64,7 @@ public sealed class ScanService : IDisposable
     private readonly List<ScanJob> _jobs;
     private KnownFiles _known;
     private AppConfig _config;
-    private FileSystemWatcher? _fsw;
+    private readonly Dictionary<string, FileSystemWatcher> _watchers = new(StringComparer.OrdinalIgnoreCase);
     private volatile bool _sweepNow = true;
     private WatchState _state;
     private int _waiting;
@@ -72,6 +72,7 @@ public sealed class ScanService : IDisposable
     /// <summary>A scan reached an answer. The entry is already in the history.</summary>
     public event Action<HistoryEntry, bool>? Finished;
     public event Action<string, VtFailure>? NotChecked;      // file name; it stays queued
+    public event Action<string>? Uploading;              // unknown to VirusTotal: the answer takes minutes, not seconds
     public event Action<string>? StillPending;
     public event Action<string, string>? ConsentNeeded;      // job id, file name
     public event Action? StateChanged;
@@ -84,6 +85,7 @@ public sealed class ScanService : IDisposable
         _config = config;
         _jobs = JsonFile.Load<List<ScanJob>>(QueuePath) ?? new();
         _known = JsonFile.Load<KnownFiles>(KnownPath) ?? new();
+        if (_known.Scope is { Folder: { } single, Folders.Count: 0 } scope) { scope.Folders.Add(single); scope.Folder = null; }   // 1.1 format
         _known.Files = new Dictionary<string, string>(_known.Files, StringComparer.OrdinalIgnoreCase);
         RestoredFiles.Restored += OnRestored;
     }
@@ -101,7 +103,7 @@ public sealed class ScanService : IDisposable
         lock (_lock)
         {
             _config = config;
-            CloseWatcher();
+            CloseWatchers();
             // The key or connection may be fixed now: try everything again straight away.
             foreach (var j in _jobs) { j.Next = default; j.Attempts = 0; j.Failure = null; }
         }
@@ -149,7 +151,7 @@ public sealed class ScanService : IDisposable
                 if (now >= nextFolderCheck || _sweepNow)
                 {
                     nextFolderCheck = now + FolderCheckEvery;
-                    if (EnsureWatcher()) _sweepNow = true;
+                    if (EnsureWatchers()) _sweepNow = true;
                     RefreshState();
                 }
                 if (_sweepNow || now >= nextSweep)
@@ -191,34 +193,49 @@ public sealed class ScanService : IDisposable
 
     // ---------- finding files ----------
 
-    /// <summary>Starts watching if possible. True when a watcher was just created.</summary>
-    private bool EnsureWatcher()
+    /// <summary>Watches every folder that exists. True when a watcher was just created.</summary>
+    private bool EnsureWatchers()
     {
         lock (_lock)
         {
-            if (!Directory.Exists(_config.WatchFolder)) { CloseWatcher(); return false; }
-            if (_fsw != null) return false;
-            var w = new FileSystemWatcher(_config.WatchFolder)
+            bool created = false;
+            foreach (var folder in _config.WatchFolders)
             {
-                IncludeSubdirectories = _config.IncludeSubfolders,
-                NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite,
-                InternalBufferSize = 64 * 1024
-            };
-            w.Created += (s, e) => Detected(e.FullPath);
-            w.Renamed += (s, e) => Detected(e.FullPath);   // browsers download under a temporary name, then rename
-            w.Error += (s, e) => { lock (_lock) if (ReferenceEquals(_fsw, w)) CloseWatcher(); _sweepNow = true; };
-            try { w.EnableRaisingEvents = true; }
-            catch (Exception ex) { w.Dispose(); Logger.Log($"Cannot watch {_config.WatchFolder}: {ex.Message}"); return false; }
-            _fsw = w;
-            Logger.Log($"Watching {_config.WatchFolder} (subfolders={_config.IncludeSubfolders}, types={string.Join(",", _config.Extensions)})");
-            return true;
+                if (!Directory.Exists(folder)) { CloseWatcher(folder); continue; }
+                if (_watchers.ContainsKey(folder)) continue;
+                FileSystemWatcher? w = null;
+                try
+                {
+                    w = new FileSystemWatcher(folder)
+                    {
+                        IncludeSubdirectories = _config.IncludeSubfolders,
+                        NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite,
+                        InternalBufferSize = 64 * 1024
+                    };
+                    var mine = w;
+                    w.Created += (s, e) => Detected(e.FullPath);
+                    w.Renamed += (s, e) => Detected(e.FullPath);   // browsers download under a temporary name, then rename
+                    w.Error += (s, e) =>
+                    {
+                        lock (_lock) if (_watchers.TryGetValue(folder, out var now) && ReferenceEquals(now, mine)) CloseWatcher(folder);
+                        _sweepNow = true;
+                    };
+                    w.EnableRaisingEvents = true;
+                }
+                catch (Exception ex) { w?.Dispose(); Logger.Log($"Cannot watch {folder}: {ex.Message}"); continue; }
+                _watchers[folder] = w;
+                created = true;
+                Logger.Log($"Watching {folder} (subfolders={_config.IncludeSubfolders}, types={string.Join(",", _config.Extensions)})");
+            }
+            return created;
         }
     }
 
-    private void CloseWatcher() { _fsw?.Dispose(); _fsw = null; }
+    private void CloseWatcher(string folder) { if (_watchers.Remove(folder, out var w)) w.Dispose(); }
+    private void CloseWatchers() { foreach (var f in _watchers.Keys.ToList()) CloseWatcher(f); }
 
     /// <summary>
-    /// Compares the folder with the list of files already seen, which finds what arrived while the app was
+    /// Compares the folders with the list of files already seen, which finds what arrived while the app was
     /// closed and any event Windows dropped. The first time (or for newly added file types) existing files are
     /// only recorded: turning the app on must not upload years of old downloads.
     /// </summary>
@@ -226,7 +243,8 @@ public sealed class ScanService : IDisposable
     {
         AppConfig cfg; Scope? old;
         lock (_lock) { cfg = _config; old = _known.Scope; }
-        if (!Directory.Exists(cfg.WatchFolder)) return;
+        var here = cfg.WatchFolders.Where(Directory.Exists).ToList();
+        if (here.Count == 0) return;
 
         var options = new EnumerationOptions
         {
@@ -234,14 +252,14 @@ public sealed class ScanService : IDisposable
         };
         var present = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var fresh = new List<string>();
-        foreach (var file in new DirectoryInfo(cfg.WatchFolder).EnumerateFiles("*", options))
+        foreach (var file in here.SelectMany(f => new DirectoryInfo(f).EnumerateFiles("*", options)))
         {
-            if (!FileTypes.IsWatched(file.FullName, cfg.WatchFolder, cfg.IncludeSubfolders, cfg.Extensions)) continue;
+            if (!FileTypes.IsWatched(file.FullName, here, cfg.IncludeSubfolders, cfg.Extensions)) continue;
             string stamp;
             try { stamp = Stamp(file); } catch (IOException) { continue; }
             bool known;
             lock (_lock) known = _known.Files.TryGetValue(file.FullName, out var s) && s == stamp;
-            if (known || old == null || !FileTypes.IsWatched(file.FullName, old.Folder, old.Subfolders, old.Extensions))
+            if (known || old == null || !FileTypes.IsWatched(file.FullName, old.Folders, old.Subfolders, old.Extensions))
                 present[file.FullName] = stamp;
             else fresh.Add(file.FullName);
         }
@@ -250,14 +268,24 @@ public sealed class ScanService : IDisposable
         {
             if (!ReferenceEquals(cfg, _config)) { _sweepNow = true; return; }   // settings changed meanwhile
             // Files recorded by Detected while we were enumerating must survive the rebuild.
+            // So must those in a folder that is missing right now: when a USB drive comes back, its files are not new.
+            var away = cfg.WatchFolders.Except(here, StringComparer.OrdinalIgnoreCase).ToList();
             foreach (var (path, stamp) in _known.Files)
-                if (!present.ContainsKey(path) && File.Exists(path)) present[path] = stamp;
+                if (!present.ContainsKey(path) && (File.Exists(path) || away.Any(f => IsUnder(path, f)))) present[path] = stamp;
             _known.Files = present;
-            _known.Scope = new Scope { Folder = cfg.WatchFolder, Subfolders = cfg.IncludeSubfolders, Extensions = cfg.Extensions.ToList() };
+            _known.Scope = new Scope
+            {
+                // A folder counts as recorded only once it has really been listed.
+                Folders = here.Concat(away.Where(f => old != null && old.Folders.Contains(f, StringComparer.OrdinalIgnoreCase))).ToList(),
+                Subfolders = cfg.IncludeSubfolders, Extensions = cfg.Extensions.ToList()
+            };
             SaveKnown();
         }
         foreach (var path in fresh) Detected(path);
     }
+
+    private static bool IsUnder(string path, string folder) =>
+        path.StartsWith(Path.TrimEndingDirectorySeparator(folder) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
 
     private static string Stamp(FileInfo f) => $"{f.Length}|{f.LastWriteTimeUtc.Ticks}";
 
@@ -270,7 +298,7 @@ public sealed class ScanService : IDisposable
     {
         lock (_lock)
         {
-            if (!FileTypes.IsWatched(path, _config.WatchFolder, _config.IncludeSubfolders, _config.Extensions)) 
+            if (!FileTypes.IsWatched(path, _config.WatchFolders, _config.IncludeSubfolders, _config.Extensions))
             {
                 // A whole folder moved in raises one event for the folder, none for its files.
                 if (_config.IncludeSubfolders && Directory.Exists(path)) _sweepNow = true;
@@ -394,6 +422,11 @@ public sealed class ScanService : IDisposable
         }
 
         using var file = new FileStream(job.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (!job.ToldUploading && !job.Manual)
+        {
+            job.ToldUploading = true;
+            Uploading?.Invoke(System.IO.Path.GetFileName(job.Path));
+        }
         Logger.Log($"Uploading {job.Path}{(item.Entry == null ? "" : " > " + item.Entry)} ({item.Length} bytes)");
         try
         {
@@ -565,6 +598,7 @@ public sealed class ScanService : IDisposable
         if (verdict.Tier == VerdictTier.Clean && unchecked_ > 0) entry.Status = "Incomplete";
         else entry.Tier = verdict.Tier.ToString();
 
+        entry.Unseen = verdict.Tier == VerdictTier.Malicious;
         if (verdict.Tier == VerdictTier.Malicious && _config.QuarantineDangerous)
         {
             try { entry.QuarantineId = Quarantine.Add(job.Path, job.FileHash, entry.Tier, entry.Link).Id; }
@@ -603,7 +637,7 @@ public sealed class ScanService : IDisposable
         {
             int waiting = _jobs.Count(j => j.Failure != null);
             var state = !_config.HasApiKey() ? WatchState.NoKey
-                : !Directory.Exists(_config.WatchFolder) ? WatchState.FolderMissing
+                : !_config.WatchFolders.All(Directory.Exists) ? WatchState.FolderMissing
                 : _jobs.Any(j => j.Failure == VtFailure.BadKey) ? WatchState.BadKey
                 : waiting > 0 ? WatchState.Waiting : WatchState.Active;
             if (state == _state && waiting == _waiting) return;
@@ -617,12 +651,13 @@ public sealed class ScanService : IDisposable
     {
         RestoredFiles.Restored -= OnRestored;
         _stop.Cancel();
-        lock (_lock) CloseWatcher();
+        lock (_lock) CloseWatchers();
     }
 
     public class Scope
     {
-        public string Folder = "";
+        public List<string> Folders = new();
+        public string? Folder;   // 1.1 format
         public bool Subfolders;
         public List<string> Extensions = new();
     }

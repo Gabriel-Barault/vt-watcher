@@ -8,8 +8,9 @@ namespace VTWatcherApp;
 public class AppConfig
 {
     public string ApiKeyEncrypted { get; set; } = "";
-    public string WatchFolder { get; set; } =
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + @"\Downloads";
+    public List<string> WatchFolders { get; set; } = new();
+    /// <summary>The single folder of versions before 1.2; only read, to fill WatchFolders.</summary>
+    public string? WatchFolder { get; set; }
     public bool IncludeSubfolders { get; set; } = true;
     public List<string> Extensions { get; set; } = FileTypes.Defaults();
 
@@ -18,6 +19,8 @@ public class AppConfig
 
     /// <summary>"Scan with VT Watcher" in the right-click menu of files.</summary>
     public bool ExplorerMenu { get; set; } = true;
+
+    public bool StartWithWindows { get; set; } = true;
 
     /// <summary>0 in files written before 1.1, which only knew .exe and .msi.</summary>
     public int ConfigVersion { get; set; }
@@ -57,6 +60,10 @@ public class AppConfig
             cfg.Extensions = FileTypes.Defaults();
             cfg.ConfigVersion = 2;
         }
+        if (cfg.WatchFolders.Count == 0)
+            cfg.WatchFolders.Add(string.IsNullOrWhiteSpace(cfg.WatchFolder)
+                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads") : cfg.WatchFolder);
+        cfg.WatchFolder = null;
         return cfg;
     }
 

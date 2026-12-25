@@ -64,8 +64,6 @@ public static class Loc
             "2.  Dans le menu du profil (en haut à droite), choisissez «\u00A0API Key\u00A0», puis collez la clé ici\u00A0:",
         ["Show key"] = "Afficher la clé",
         ["Monitoring"] = "Surveillance",
-        ["Folder to watch"] = "Dossier à surveiller",
-        ["Browse..."] = "Parcourir...",
         ["Include subfolders (catches exes extracted from zip files)"] =
             "Inclure les sous-dossiers (détecte aussi les .exe extraits d'un fichier zip)",
         ["File types to scan"] = "Types de fichiers à analyser",
@@ -229,12 +227,30 @@ public static class Loc
         ["Don't upload"] = "Ne pas envoyer",
         ["VirusTotal doesn't know {0}"] = "VirusTotal ne connaît pas {0}",
         ["To scan it, it has to be uploaded. Uploaded files can be seen by VirusTotal's partners and customers, so don't upload private documents."] = "Pour l'analyser, il faut l'envoyer. Les partenaires et clients de VirusTotal peuvent voir les fichiers envoyés\u00A0: n'envoyez pas de documents privés.",
-        ["VT Watcher is not watching"] = "VT Watcher ne surveille rien",
-        ["The folder {0} can't be found. Choose another one in Settings."] = "Le dossier {0} est introuvable. Choisissez-en un autre dans les Paramètres.",
         ["VT Watcher {0} is available"] = "VT Watcher {0} est disponible",
         ["Click to open the download page."] = "Cliquez pour ouvrir la page de téléchargement.",
         ["VirusTotal needs more time. You'll be told when the result is in."] = "VirusTotal a besoin de plus de temps. Vous serez averti du résultat.",
         ["Scanning {0}"] = "Analyse de {0}",
         ["You'll be told when the result is in."] = "Vous serez averti du résultat.",
+
+        // 1.2
+        ["Folders to watch"] = "Dossiers à surveiller",
+        ["Remove"] = "Retirer",
+        ["Add folder..."] = "Ajouter un dossier...",
+        ["Start with Windows"] = "Démarrer avec Windows",
+        ["Runs quietly in the tray when you log in."] = "S'exécute discrètement dans la zone de notification à l'ouverture de session.",
+        ["Checking the key..."] = "Vérification de la clé...",
+        ["VirusTotal doesn't accept this API key. Copy it again from your VirusTotal profile and paste the whole key."] = "VirusTotal n'accepte pas cette clé API. Copiez-la à nouveau depuis votre profil VirusTotal et collez la clé entière.",
+        ["VirusTotal can't be reached right now, so the key could not be checked. It is saved anyway."] = "VirusTotal est injoignable pour le moment\u00A0: la clé n'a pas pu être vérifiée. Elle est quand même enregistrée.",
+        ["DANGER found, open the scan history"] = "DANGER détecté, ouvrez l'historique",
+        ["Still checking {0}"] = "Analyse en cours\u00A0: {0}",
+        ["Still checking {0} files"] = "Analyse en cours\u00A0: {0} fichiers",
+        ["VirusTotal hasn't seen this before, so it takes a few minutes. Don't open it until you get the result."] = "VirusTotal ne connaît pas encore ce contenu\u00A0: l'analyse prend quelques minutes. N'ouvrez rien avant le résultat.",
+        ["A folder is not being watched"] = "Un dossier n'est pas surveillé",
+        ["{0} can't be found. Check it in Settings."] = "{0} est introuvable. Vérifiez-le dans les Paramètres.",
+
+        // 1.2
+        ["It is in quarantine, so it can't run. Click to see the details."] = "Il est en quarantaine et ne peut pas s'exécuter. Cliquez pour voir les détails.",
+        ["DO NOT RUN IT. You haven't looked at this result yet. Click to see the details."] = "NE L'OUVREZ PAS. Vous n'avez pas encore consulté ce résultat. Cliquez pour voir les détails.",
     };
 }

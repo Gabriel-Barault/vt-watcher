@@ -24,6 +24,47 @@ public static class ExplorerMenu
     }
 }
 
+/// <summary>Start with Windows, for the current user.</summary>
+public static class StartupEntry
+{
+    private const string Name = "VTWatcherApp";
+    private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string ApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
+    public static void Apply(bool enabled)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(RunKey);
+            if (enabled) key.SetValue(Name, $"\"{Application.ExecutablePath}\" --startup");
+            else key.DeleteValue(Name, throwOnMissingValue: false);
+        }
+        catch (Exception ex) { Logger.Log($"Startup entry: {ex.Message}"); }
+    }
+
+    /// <summary>Switched off in Task Manager or Windows Settings, which leaves our Run entry in place. Odd first byte = off.</summary>
+    public static bool BlockedByUser()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(ApprovedKey);
+            return key?.GetValue(Name) is byte[] { Length: > 0 } b && (b[0] & 1) == 1;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>Only when the user turns the switch on in our Settings; never silently at launch.</summary>
+    public static void Unblock()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(ApprovedKey, writable: true);
+            key?.DeleteValue(Name, throwOnMissingValue: false);
+        }
+        catch (Exception ex) { Logger.Log($"Startup approval: {ex.Message}"); }
+    }
+}
+
 /// <summary>Hands files from a second launch over to the copy that is already running.</summary>
 public static class ScanPipe
 {

@@ -41,6 +41,21 @@ public static class HistoryStore
         Changed?.Invoke();
     }
 
+    public static bool HasUnseen() => Load().Any(e => e.Unseen);
+
+    public static void MarkSeen()
+    {
+        lock (Lock)
+        {
+            var entries = Load();
+            if (!entries.Any(e => e.Unseen)) return;
+            foreach (var e in entries) e.Unseen = false;
+            try { JsonFile.Save(HistoryPath, entries); }
+            catch (Exception ex) { Logger.Log($"Failed to update history: {ex.Message}"); }
+        }
+        Changed?.Invoke();
+    }
+
     /// <summary>Changes one stored entry in place.</summary>
     public static void Update(string id, Action<HistoryEntry> change)
     {

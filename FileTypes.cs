@@ -29,7 +29,10 @@ public static class FileTypes
     /// Should the watcher pick this file up? Scripts count only directly in the watched folder: an extracted
     /// code project holds thousands of .js files, which would burn the daily quota and upload private code.
     /// </summary>
-    public static bool IsWatched(string path, string root, bool subfolders, ICollection<string> extensions)
+    public static bool IsWatched(string path, IEnumerable<string> roots, bool subfolders, ICollection<string> extensions) =>
+        roots.Any(root => IsWatched(path, root, subfolders, extensions));
+
+    private static bool IsWatched(string path, string root, bool subfolders, ICollection<string> extensions)
     {
         if (!extensions.Contains(Ext(path))) return false;
         bool direct = string.Equals(Path.TrimEndingDirectorySeparator(Path.GetDirectoryName(path) ?? ""),

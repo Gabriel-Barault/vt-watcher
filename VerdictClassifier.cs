@@ -13,7 +13,7 @@ public static class VerdictClassifier
     private static readonly HashSet<string> MajorVendors = new(StringComparer.OrdinalIgnoreCase)
     {
         "Microsoft", "Windows Defender", "Kaspersky", "ESET-NOD32", "BitDefender", "Symantec", "Norton",
-        "McAfee", "Sophos", "TrendMicro", "Trend Micro", "CrowdStrike", "Avast", "AVG", "Malwarebytes", "F-Secure"
+        "McAfee", "McAfeeD", "Sophos", "TrendMicro", "Trend Micro", "CrowdStrike", "Avast", "AVG", "Malwarebytes", "F-Secure"
     };
 
     // signed / peexe / overlay are deliberately absent: they describe format, not behavior.
