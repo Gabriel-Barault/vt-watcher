@@ -42,4 +42,8 @@ cd tests && dotnet run
 
 The tests use a fake VirusTotal server and a temporary folder.
 
-Not affiliated with VirusTotal. The Inter font is included under its [own license](Fonts/Inter-LICENSE.txt).
+## License
+
+[MIT](LICENSE). The Inter font is included under its [own license](Fonts/Inter-LICENSE.txt).
+
+Not affiliated with VirusTotal.
