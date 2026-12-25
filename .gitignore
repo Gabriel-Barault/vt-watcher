@@ -5,3 +5,6 @@ dist/
 
 tests/bin/
 tests/obj/
+installer/signing-key/bin/
+installer/signing-key/obj/
+*.pem

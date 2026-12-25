@@ -439,8 +439,8 @@ static class Tests
         // Download: only a signed, matching, newer installer gets through.
         using var ec = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var q = ec.ExportParameters(false).Q;
-        var realKey = UpdateChecker.PublicKey;
-        Check(Convert.FromBase64String(realKey).Length == 64, "real public key present");
+        var realKeys = UpdateChecker.PublicKeys;
+        Check(realKeys.Length == 2 && realKeys.Distinct().Count() == 2 && realKeys.All(k => Convert.FromBase64String(k).Length == 64), "both real public keys present");
         UpdateChecker.SiteBase = Vt.Url;
         var setup = Encoding.UTF8.GetBytes("installer 1.2"); var sha = Convert.ToHexString(SHA256.HashData(setup)).ToLowerInvariant();
         string Manifest(string version, string hash) => System.Text.Json.JsonSerializer.Serialize(new
@@ -454,7 +454,7 @@ static class Tests
             try { return UpdateChecker.DownloadAsync(u, null, default).Result; } catch (AggregateException) { return null; }
         }
         Check(Try(Manifest("1.2.0", sha)) == null, "signed with another key: refused");
-        UpdateChecker.PublicKey = Convert.ToBase64String(q.X!.Concat(q.Y!).ToArray());
+        UpdateChecker.PublicKeys = new[] { realKeys[0], Convert.ToBase64String(q.X!.Concat(q.Y!).ToArray()) };   // as if signed with the backup
         var ok = Try(Manifest("1.2.0", sha));
         Check(ok != null && File.ReadAllBytes(ok).SequenceEqual(setup), "genuine update downloaded");
         UpdateChecker.CleanUp();
@@ -463,7 +463,7 @@ static class Tests
         Check(Try(Manifest("1.2.0", sha).Replace(sha, Sha("other"))) == null, "edited manifest: refused");
         Vt.Files["/me/app/setup"] = Encoding.UTF8.GetBytes("evil installer");
         Check(Try(Manifest("1.2.0", sha)) == null && Directory.GetFiles(AppPaths.File("updates")).Length == 0, "swapped installer: refused and deleted");
-        UpdateChecker.PublicKey = realKey; UpdateChecker.SiteBase = "https://github.com";
+        UpdateChecker.PublicKeys = realKeys; UpdateChecker.SiteBase = "https://github.com";
         UpdateChecker.Repo = "";
     }
 

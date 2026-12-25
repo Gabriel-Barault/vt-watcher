@@ -24,8 +24,15 @@ public static class UpdateChecker
     // Settable for tests only.
     public static string ApiBase { get; set; } = "https://api.github.com";
     public static string SiteBase { get; set; } = "https://github.com";
-    /// <summary>X and Y of the P-256 key that installer/build.ps1 signs with.</summary>
-    public static string PublicKey { get; set; } = "WtVRfZ7k0B9qEf5M3u2xC0i6kwHVg/Gle4WxAe1R50x9W50r+QK8zPdJBZ+X7ZBE9lO7dto5ZosHPl454V7e1A==";
+    /// <summary>
+    /// X and Y of the P-256 keys an update may be signed with: the everyday key, and a backup kept offline in case
+    /// the PC holding the first one is lost.
+    /// </summary>
+    public static string[] PublicKeys { get; set; } =
+    {
+        "WtVRfZ7k0B9qEf5M3u2xC0i6kwHVg/Gle4WxAe1R50x9W50r+QK8zPdJBZ+X7ZBE9lO7dto5ZosHPl454V7e1A==",
+        "sOHRoLa/aix4c2FVk24bRX4n3rM2NeYBU4vi6M/Mvc0RKioe6tkU641vyekH/otbpKYDiS1AMiXJ0of56wpq6A=="
+    };
     public static string Repo { get; set; } = Assembly.GetExecutingAssembly().GetCustomAttributes<AssemblyMetadataAttribute>()
         .FirstOrDefault(a => a.Key == "UpdateRepo")?.Value ?? "";
     public static Version Current { get; set; } = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 0);
@@ -114,9 +121,11 @@ public static class UpdateChecker
     // Must match installer/build.ps1.
     public static string SignedText(string version, string sha256) => $"vt-watcher|{version}|{sha256.ToLowerInvariant()}";
 
-    private static bool Verify(string text, byte[] signature)
+    private static bool Verify(string text, byte[] signature) => PublicKeys.Any(k => Verify(k, text, signature));
+
+    private static bool Verify(string publicKey, string text, byte[] signature)
     {
-        var key = Convert.FromBase64String(PublicKey);
+        var key = Convert.FromBase64String(publicKey);
         using var ec = ECDsa.Create(new ECParameters
         {
             Curve = ECCurve.NamedCurves.nistP256, Q = new ECPoint { X = key[..32], Y = key[32..] }
