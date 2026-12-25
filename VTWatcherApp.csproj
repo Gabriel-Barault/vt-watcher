@@ -8,7 +8,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>VTWatcher</AssemblyName>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
+    <!-- "owner/name" of the PUBLIC GitHub repo whose releases announce updates. Empty = no update check. -->
+    <UpdateRepo></UpdateRepo>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <AssemblyTitle>VT Watcher</AssemblyTitle>
     <Product>VT Watcher</Product>
@@ -18,6 +20,13 @@
     <DisableWinFormsProjectAnalyzers>true</DisableWinFormsProjectAnalyzers>
     <NoWarn>$(NoWarn);WFO1000</NoWarn>
   </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="UpdateRepo" Value="$(UpdateRepo)" />
+    <Compile Remove="tests\**" />
+    <EmbeddedResource Remove="tests\**" />
+    <None Remove="tests\**" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="11.0.1" />

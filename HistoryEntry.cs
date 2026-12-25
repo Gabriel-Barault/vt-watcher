@@ -10,10 +10,11 @@ public class HistoryEngineHit
 
 public class HistoryEntry
 {
+    public string Id { get; set; } = "";       // empty in entries written before 1.1
     public DateTime Timestamp { get; set; }
     public string FileName { get; set; } = "";
     public string FullPath { get; set; } = "";
-    public string Status { get; set; } = "";   // Clean, Malicious, TooLarge, Pending, NoKey, Error
+    public string Status { get; set; } = "";   // tier name, or one of the states in VerdictText
     public int Malicious { get; set; }
     public int Suspicious { get; set; }
     public int Total { get; set; }
@@ -31,6 +32,16 @@ public class HistoryEntry
     public List<string> YaraRuleNames { get; set; } = new();
     public List<HistoryEngineHit> EngineHits { get; set; } = new();   // malicious/suspicious engines only
 
+    // Added in 1.1.
+    public string FileHash { get; set; } = "";         // the file on disk; Hash is the scanned program (differs for zips)
+    public string InnerFile { get; set; } = "";        // zip: the program this verdict is about
+    public int ItemsInside { get; set; }               // zip: programs checked
+    public int ItemsSkipped { get; set; }              // zip: things that could not be checked
+    public bool Locked { get; set; }                   // zip: password-protected
+    public string Failure { get; set; } = "";          // VtFailure name while Status is Error
+    public string QuarantineId { get; set; } = "";
+    public bool QuarantineFailed { get; set; }
+
     /// <summary>Effective tier: the stored Tier if valid, else derived from legacy Status. Never throws.</summary>
     [JsonIgnore]
     public VerdictTier ResolvedTier
@@ -46,6 +57,7 @@ public class HistoryEntry
                 "TooLarge" => VerdictTier.TooLarge,
                 "Pending" => VerdictTier.Pending,
                 "NoKey" => VerdictTier.NoKey,
+                "NothingInside" or "Missing" or "NotUploaded" => VerdictTier.Skipped,
                 _ => VerdictTier.Error
             };
         }
@@ -76,8 +88,13 @@ public class HistoryEntry
                 "Malicious" => Loc.T("DANGER ({0}/{1})", Malicious, Total),
                 "TooLarge" => Loc.T("Too large to scan"),
                 "Pending" => Loc.T("Scan pending"),
-                "NoKey" => Loc.T("Skipped (no API key)"),
-                "Error" => Loc.T("Error"),
+                "NoKey" => Loc.T("NOT CHECKED (no API key)"),
+                "Error" => Loc.T("NOT CHECKED, will retry"),
+                "Failed" => Loc.T("NOT CHECKED"),
+                "Incomplete" => Loc.T("Only partly checked"),
+                "NothingInside" => Loc.T("No programs inside"),
+                "NotUploaded" => Loc.T("Unknown to VirusTotal"),
+                "Missing" => Loc.T("File is gone"),
                 "" => Loc.T("Unknown"),
                 _ => Status
             };

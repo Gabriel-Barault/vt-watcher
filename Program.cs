@@ -6,6 +6,7 @@ internal static class Program
     private static extern bool AllowSetForegroundWindow(int processId);
 
     /// <summary>
+    /// --scan "file": scan it, in the running copy if there is one (right-click menu).
     /// --startup: launched by Windows at login, stay in the tray. --quit: ask the running copy to exit (used by
     /// the installer). No argument: the user opened it, so show Settings, in the running copy if there is one.
     /// </summary>
@@ -13,6 +14,8 @@ internal static class Program
     static void Main(string[] args)
     {
         bool startup = args.Contains("--startup"), quit = args.Contains("--quit");
+        int at = Array.IndexOf(args, "--scan");
+        string? scan = at >= 0 && at + 1 < args.Length ? args[at + 1] : null;
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
@@ -31,6 +34,7 @@ internal static class Program
         if (!createdNew)
         {
             if (quit) quitSignal.Set();
+            else if (scan != null) ScanPipe.Send(scan);
             else if (!startup)
             {
                 AllowSetForegroundWindow(-1);   // let the running copy bring its window to the front
@@ -40,7 +44,9 @@ internal static class Program
         }
         if (quit) return;
 
-        var context = new TrayAppContext(showWindow: !startup);
+        var context = new TrayAppContext(showWindow: !startup && scan == null);
+        ScanPipe.Listen(context.RequestScan);
+        if (scan != null) context.RequestScan(scan);
         ThreadPool.RegisterWaitForSingleObject(showSignal, (_, _) => context.RequestSettings(), null, -1, false);
         ThreadPool.RegisterWaitForSingleObject(quitSignal, (_, _) => context.RequestExit(), null, -1, true);
         Application.Run(context);

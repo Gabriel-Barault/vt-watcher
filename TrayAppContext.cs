@@ -8,7 +8,16 @@ public class TrayAppContext : ApplicationContext
     private readonly NotifyIcon _trayIcon;
     private readonly Icon _appIcon;
     private AppConfig _config;
-    private readonly FileWatcherService _watcher;
+    private readonly ScanService _scans;
+    private QuarantineForm? _quarantineForm;
+    private readonly List<(string File, VtFailure Failure)> _unchecked = new();
+    private readonly System.Windows.Forms.Timer _uncheckedTimer = new() { Interval = 4000 };
+    private readonly System.Windows.Forms.Timer _updateTimer = new() { Interval = 60_000 };
+    private readonly HashSet<string> _asking = new();
+    private readonly ToolStripItem _miUpdate;
+    private Version? _announced;
+    private string _updatePage = "";
+    private bool _toldFolderMissing;
     private SettingsForm? _settingsForm;
     private HistoryForm? _historyForm;
     private static ToastQueue? _toasts;
@@ -27,17 +36,23 @@ public class TrayAppContext : ApplicationContext
         Loc.SetMode(_config.Language);
 
         RegisterStartup();
+        ExplorerMenu.Apply(_config.ExplorerMenu);
 
         var menu = new ContextMenuStrip();
         var miSettings = menu.Items.Add("", null, (s, e) => OpenSettings());
         var miHistory = menu.Items.Add("", null, (s, e) => OpenHistory());
+        var miQuarantine = menu.Items.Add("", null, (s, e) => OpenQuarantine());
         var miLog = menu.Items.Add("", null, (s, e) => OpenLog());
+        _miUpdate = menu.Items.Add("", null, (s, e) => OpenUpdatePage());
+        _miUpdate.Visible = false;
         menu.Items.Add(new ToolStripSeparator());
         var miExit = menu.Items.Add("", null, (s, e) => ExitApp());
         void MenuText()
         {
             miSettings.Text = Loc.T("Settings...");
             miHistory.Text = Loc.T("Scan History...");
+            miQuarantine.Text = Loc.T("Quarantine...");
+            if (_announced != null) _miUpdate.Text = Loc.T("Get version {0}...", _announced);
             miLog.Text = Loc.T("Open Log");
             miExit.Text = Loc.T("Exit");
         }
@@ -58,15 +73,24 @@ public class TrayAppContext : ApplicationContext
         _toasts = new ToastQueue(_trayIcon);
         _trayIcon.DoubleClick += (s, e) => OpenSettings();
 
-        _watcher = new FileWatcherService(_config);
-        // The watcher raises these on thread-pool threads, but the tray icon and its toasts
+        _scans = new ScanService(_config);
+        // The scanner raises these on thread-pool threads, but the tray icon and its toasts
         // belong to the UI thread.
         _ = _ui.Handle;   // create the handle on this (UI) thread
-        _watcher.ScanCompleted += (f, r) => OnUi(() => OnScanCompleted(f, r));
-        _watcher.ScanSkippedNoKey += f => OnUi(() => OnScanSkippedNoKey(f));
-        _watcher.ScanTooLarge += f => OnUi(() => OnScanTooLarge(f));
-        _watcher.ScanPending += f => OnUi(() => OnScanPending(f));
-        _watcher.Start();
+        _scans.Finished += (e, manual) => OnUi(() => OnFinished(e, manual));
+        _scans.NotChecked += (f, why) => OnUi(() => OnNotChecked(f, why));
+        _scans.StillPending += f => OnUi(() => ShowBalloon(Loc.T("{0} scan pending", f),
+            Loc.T("VirusTotal needs more time. You'll be told when the result is in."), ToastKind.Info, OpenHistory));
+        _scans.ConsentNeeded += (id, f) => OnUi(() => OnConsentNeeded(id, f));
+        _scans.StateChanged += () => OnUi(OnStateChanged);
+        _uncheckedTimer.Tick += (s, e) => ShowNotChecked();
+        _scans.Start();
+        OnStateChanged();
+        Loc.Changed += () => { ExplorerMenu.Apply(_config.ExplorerMenu); OnStateChanged(); };
+
+        // First check after a minute, so it never competes with login; then daily.
+        _updateTimer.Tick += async (s, e) => { _updateTimer.Interval = 24 * 60 * 60 * 1000; await CheckForUpdateAsync(); };
+        _updateTimer.Start();
 
         if (showWindow || !_config.HasApiKey())
         {
@@ -76,6 +100,12 @@ public class TrayAppContext : ApplicationContext
 
     // Called from other threads (see Program.Main).
     public void RequestSettings() => OnUi(OpenSettings);
+    public void RequestScan(string path) => OnUi(() =>
+    {
+        if (!File.Exists(path)) return;
+        ShowBalloon(Loc.T("Scanning {0}", Path.GetFileName(path)), Loc.T("You'll be told when the result is in."));
+        _scans.ScanNow(path);
+    });
     public void RequestExit() => OnUi(ExitApp);
 
     private void OnUi(Action action)
@@ -94,12 +124,15 @@ public class TrayAppContext : ApplicationContext
             return;
         }
 
-        _settingsForm = new SettingsForm(_config, _appIcon);
+        _settingsForm = new SettingsForm(_config, _appIcon, DescribeStatus);
         _settingsForm.SettingsSaved += () =>
         {
             _config = AppConfig.Load();
-            _watcher.UpdateConfig(_config);
-            ShowBalloon("VT Watcher", Loc.T("Settings saved. Watching is active."));
+            _scans.UpdateConfig(_config);
+            ExplorerMenu.Apply(_config.ExplorerMenu);
+            // A missing folder gets its own toast; don't claim to be watching.
+            if (_scans.Status.State != WatchState.FolderMissing)
+                ShowBalloon("VT Watcher", Loc.T("Settings saved. Watching is active."));
         };
         _settingsForm.Show();
     }
@@ -115,8 +148,16 @@ public class TrayAppContext : ApplicationContext
             return;
         }
 
-        _historyForm = new HistoryForm(_appIcon);
+        _historyForm = new HistoryForm(_appIcon, e => _scans.ScanNow(e.FullPath, e.Id.Length > 0 ? e.Id : null));
         _historyForm.Show();
+    }
+
+    private void OpenQuarantine()
+    {
+        if (_quarantineForm == null || _quarantineForm.IsDisposed) _quarantineForm = new QuarantineForm(_appIcon);
+        _quarantineForm.Show();
+        if (_quarantineForm.WindowState == FormWindowState.Minimized) _quarantineForm.WindowState = FormWindowState.Normal;
+        _quarantineForm.Activate();
     }
 
     private void OpenLog()
@@ -132,81 +173,158 @@ public class TrayAppContext : ApplicationContext
 
     private void ExitApp()
     {
-        _watcher.Dispose();
+        _scans.Dispose();
         _trayIcon.Visible = false;
         Application.Exit();
     }
 
-    private void OnScanCompleted(string fileName, ScanResult result)
+    // ---------- scan events (UI thread) ----------
+
+    private void OnFinished(HistoryEntry e, bool manual)
     {
-        var link = $"https://www.virustotal.com/gui/file/{result.Hash}";
-        var verdict = VerdictClassifier.Classify(result);
-
-        HistoryStore.Add(new HistoryEntry
+        void Toast(string title, string text, ToastKind kind) => ShowBalloon(title, text, kind, OpenHistory);
+        var name = e.InnerFile.Length > 0 ? $"{e.FileName} > {Path.GetFileName(e.InnerFile)}" : e.FileName;
+        var reason = e.ReasonSummary;
+        if (e.HasTier)
         {
-            Timestamp = DateTime.Now,
-            FileName = fileName,
-            Status = verdict.Tier.ToString(),   // legacy field kept populated (Clean / Malicious / ...)
-            Malicious = result.Malicious,
-            Suspicious = result.Suspicious,
-            Total = result.Total,
-            Hash = result.Hash,
-            Link = link,
-            Tier = verdict.Tier.ToString(),
-            ReasonSummary = verdict.ReasonSummary,
-            Reputation = result.Reputation,
-            VotesMalicious = result.VotesMalicious,
-            VotesHarmless = result.VotesHarmless,
-            Tags = new List<string>(result.Tags),
-            YaraRuleNames = new List<string>(result.YaraRuleNames),
-            EngineHits = result.Hits.Select(h => new HistoryEngineHit { EngineName = h.EngineName, Result = h.Result }).ToList()
-        });
-
-        var reason = verdict.ReasonSummary;
-        switch (verdict.Tier)
+            switch (e.ResolvedTier)
+            {
+                case VerdictTier.Malicious when e.QuarantineId.Length > 0:
+                    ShowBalloon(Loc.T("DANGER: {0}", name), Loc.T("Moved to quarantine, so it can't run. {0}.", reason), ToastKind.Malicious, OpenQuarantine);
+                    break;
+                case VerdictTier.Malicious when e.QuarantineFailed:
+                    Toast(Loc.T("DANGER: {0}", name), Loc.T("DO NOT RUN IT. It could not be moved to quarantine. {0}.", reason), ToastKind.Malicious);
+                    break;
+                case VerdictTier.Malicious:
+                    Toast(Loc.T("DANGER: {0}", name), Loc.T("DO NOT RUN IT. {0}.", reason), ToastKind.Malicious);
+                    break;
+                case VerdictTier.Suspicious:
+                    Toast(Loc.T("Review recommended: {0}", name), Loc.T("{0}. Worth a manual look before running.", reason), ToastKind.Suspicious);
+                    break;
+                case VerdictTier.LowConfidence:
+                    Toast(Loc.T("Low-confidence flag: {0}", name), Loc.T("{0}. Likely a false positive, but you can review the report.", reason), ToastKind.LowConfidence);
+                    break;
+                default:
+                    Toast(Loc.T("Clean: {0}", e.FileName), $"{reason}.", ToastKind.Clean);
+                    break;
+            }
+            return;
+        }
+        switch (e.Status)
         {
-            case VerdictTier.Malicious:
-                ShowBalloon(Loc.T("DANGER: {0}", fileName), Loc.T("DO NOT RUN IT. {0}.", reason), ToastKind.Malicious);
+            case "Incomplete":
+                Toast(Loc.T("Only partly checked: {0}", e.FileName), e.Locked
+                    ? Loc.T("This zip is password-protected, so its contents can't be checked. Malware is often sent this way.")
+                    : Loc.T("Some of it could not be checked. Be careful before opening it."), ToastKind.NotScanned);
                 break;
-            case VerdictTier.Suspicious:
-                ShowBalloon(Loc.T("Review recommended: {0}", fileName), Loc.T("{0}. Worth a manual look before running.", reason), ToastKind.Suspicious);
+            case "TooLarge":
+                Toast(Loc.T("NOT CHECKED: {0}", e.FileName), Loc.T("The file is over VirusTotal's 650 MB limit."), ToastKind.NotScanned);
                 break;
-            case VerdictTier.LowConfidence:
-                ShowBalloon(Loc.T("Low-confidence flag: {0}", fileName), Loc.T("{0}. Likely a false positive, but you can review the report.", reason), ToastKind.LowConfidence);
+            case "Failed":
+                Toast(Loc.T("NOT CHECKED: {0}", e.FileName), Loc.T("VirusTotal gave no usable answer. Use Check again to retry."), ToastKind.NotScanned);
                 break;
-            default:
-                ShowBalloon(Loc.T("Clean: {0}", fileName), $"{reason}.", ToastKind.Clean);
+            case "NothingInside":
+                Toast(e.FileName, Loc.T("The zip contains no programs or scripts to check."), ToastKind.Info);
+                break;
+            case "Missing" when manual:
+                Toast(Loc.T("NOT CHECKED: {0}", e.FileName), Loc.T("The file was moved or deleted before it could be checked."), ToastKind.NotScanned);
                 break;
         }
     }
 
-    private void OnScanSkippedNoKey(string fileName)
+    /// <summary>One toast per outage, not per file: ten downloads while offline should not take a minute to read.</summary>
+    private void OnNotChecked(string fileName, VtFailure failure)
     {
-        HistoryStore.Add(new HistoryEntry { Timestamp = DateTime.Now, FileName = fileName, Status = "NoKey" });
-        ShowBalloon(Loc.T("VT Watcher not configured"),
-            Loc.T("Add your VirusTotal API key in Settings to scan downloaded files."),
-            ToastKind.NotScanned);
+        _unchecked.Add((fileName, failure));
+        _uncheckedTimer.Stop();
+        _uncheckedTimer.Start();
     }
 
-    private void OnScanTooLarge(string fileName)
+    private void ShowNotChecked()
     {
-        HistoryStore.Add(new HistoryEntry { Timestamp = DateTime.Now, FileName = fileName, Status = "TooLarge" });
-        ShowBalloon(Loc.T("Can't auto-scan {0}", fileName),
-            Loc.T("File exceeds the 32MB free API limit. Scan it manually at virustotal.com."),
-            ToastKind.NotScanned);
+        _uncheckedTimer.Stop();
+        if (_unchecked.Count == 0) return;
+        var (file, failure) = _unchecked[0];
+        ShowBalloon(_unchecked.Count == 1 ? Loc.T("NOT CHECKED: {0}", file) : Loc.T("{0} files NOT CHECKED", _unchecked.Count),
+            FailureText(failure), ToastKind.NotScanned, failure is VtFailure.NoKey or VtFailure.BadKey ? OpenSettings : OpenHistory);
+        _unchecked.Clear();
     }
 
-    private void OnScanPending(string fileName)
+    public static string FailureText(VtFailure failure) => failure switch
     {
-        HistoryStore.Add(new HistoryEntry { Timestamp = DateTime.Now, FileName = fileName, Status = "Pending" });
-        ShowBalloon(Loc.T("{0} scan pending", fileName),
-            Loc.T("VirusTotal is still analyzing it. Check back on the site."),
-            ToastKind.Info);
+        VtFailure.NoKey => Loc.T("Add your VirusTotal API key in Settings to scan downloaded files."),
+        VtFailure.BadKey => Loc.T("VirusTotal rejected the API key. Check it in Settings."),
+        VtFailure.Offline => Loc.T("VirusTotal can't be reached. It will be checked when the connection is back."),
+        VtFailure.Quota => Loc.T("The VirusTotal request limit is used up. It will be checked later by itself."),
+        VtFailure.FileBusy => Loc.T("Another program is using the file. It will be tried again."),
+        _ => Loc.T("VirusTotal had a problem. It will be tried again.")
+    };
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
+
+    private void OnConsentNeeded(string jobId, string fileName)
+    {
+        if (!_asking.Add(jobId)) return;
+        var upload = new TaskDialogButton(Loc.T("Upload and scan"));
+        var keep = new TaskDialogButton(Loc.T("Don't upload"));
+        var page = new TaskDialogPage
+        {
+            Caption = "VT Watcher", Heading = Loc.T("VirusTotal doesn't know {0}", fileName),
+            Text = Loc.T("To scan it, it has to be uploaded. Uploaded files can be seen by VirusTotal's partners and customers, so don't upload private documents."),
+            Icon = TaskDialogIcon.Information, Buttons = { upload, keep }, DefaultButton = keep, AllowCancel = true
+        };
+        // The app has no window in front, so Windows would open this behind everything else.
+        page.Created += (s, e) => SetWindowPos(page.BoundDialog!.Handle, -1, 0, 0, 0, 0, 0x0001 | 0x0002);   // topmost, keep size and place
+        var answer = TaskDialog.ShowDialog(page);
+        _asking.Remove(jobId);
+        _scans.AnswerConsent(jobId, answer == upload);
+    }
+
+    private (VerdictTier, string) DescribeStatus()
+    {
+        var (state, waiting) = _scans.Status;
+        return state switch
+        {
+            WatchState.NoKey => (VerdictTier.Malicious, Loc.T("Not configured - scanning paused")),
+            WatchState.FolderMissing => (VerdictTier.Malicious, Loc.T("Folder to watch not found")),
+            WatchState.BadKey => (VerdictTier.Malicious, Loc.T("API key rejected")),
+            WatchState.Waiting => (VerdictTier.Suspicious, Loc.N(waiting, "{0} file waiting", "{0} files waiting", waiting)),
+            _ => (VerdictTier.Clean, Loc.T("Active and scanning"))
+        };
+    }
+
+    private void OnStateChanged()
+    {
+        var (_, text) = DescribeStatus();
+        _trayIcon.Text = "VT Watcher - " + text;
+        if (_settingsForm is { IsDisposed: false }) _settingsForm.UpdateStatus();
+        bool missing = _scans.Status.State == WatchState.FolderMissing;
+        if (missing && !_toldFolderMissing)
+            ShowBalloon(Loc.T("VT Watcher is not watching"), Loc.T("The folder {0} can't be found. Choose another one in Settings.", _config.WatchFolder),
+                ToastKind.NotScanned, OpenSettings);
+        _toldFolderMissing = missing;
+    }
+
+    private async Task CheckForUpdateAsync()
+    {
+        if (await UpdateChecker.CheckAsync() is not { } update || update.Version == _announced) return;
+        _announced = update.Version;
+        _updatePage = update.Page;
+        _miUpdate.Text = Loc.T("Get version {0}...", update.Version);
+        _miUpdate.Visible = true;
+        ShowBalloon(Loc.T("VT Watcher {0} is available", update.Version), Loc.T("Click to open the download page."), ToastKind.Info, OpenUpdatePage);
+    }
+
+    private void OpenUpdatePage()
+    {
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(_updatePage) { UseShellExecute = true }); }
+        catch (Exception ex) { Logger.Log($"Could not open the update page: {ex.Message}"); }
     }
 
     /// <summary>Toasts come from the one permanent tray icon (a NotifyIcon per toast showed up as extra icons).</summary>
-    public static void ShowBalloon(string title, string text, ToastKind kind = ToastKind.Info) =>
-        _toasts?.Show(title, text, kind);
+    public static void ShowBalloon(string title, string text, ToastKind kind = ToastKind.Info, Action? click = null) =>
+        _toasts?.Show(title, text, kind, click);
 
     private static Icon LoadEmbeddedIcon()
     {

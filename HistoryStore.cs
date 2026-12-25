@@ -1,5 +1,3 @@
-using System.Text.Json;
-
 namespace VTWatcherApp;
 
 public static class HistoryStore
@@ -7,48 +5,55 @@ public static class HistoryStore
     private const int MaxEntries = 100;
     private static readonly object Lock = new();
 
-    private static string ConfigDir =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VTWatcherApp");
+    /// <summary>Raised on whatever thread made the change.</summary>
+    public static event Action? Changed;
 
-    private static string HistoryPath => Path.Combine(ConfigDir, "history.json");
+    private static string HistoryPath => AppPaths.File("history.json");
 
     public static List<HistoryEntry> Load()
     {
         lock (Lock)
         {
-            try
-            {
-                if (!File.Exists(HistoryPath)) return new List<HistoryEntry>();
-                var json = File.ReadAllText(HistoryPath);
-                return JsonSerializer.Deserialize<List<HistoryEntry>>(json) ?? new List<HistoryEntry>();
-            }
-            catch
-            {
-                return new List<HistoryEntry>();
-            }
+            return JsonFile.Load<List<HistoryEntry>>(HistoryPath) ?? new List<HistoryEntry>();
         }
     }
 
-    public static void Add(HistoryEntry entry)
+    /// <summary>Adds an entry on top, replacing an earlier state of the same scan ("not checked" -> verdict).</summary>
+    public static void Upsert(HistoryEntry entry)
     {
         lock (Lock)
         {
             try
             {
-                Directory.CreateDirectory(ConfigDir);
                 var entries = Load();
+                if (entry.Id.Length > 0) entries.RemoveAll(e => e.Id == entry.Id);
                 entries.Insert(0, entry);
                 if (entries.Count > MaxEntries)
                     entries = entries.GetRange(0, MaxEntries);
 
-                var json = JsonSerializer.Serialize(entries, new JsonSerializerOptions { WriteIndented = true });
-                File.WriteAllText(HistoryPath, json);
+                JsonFile.Save(HistoryPath, entries);
             }
             catch (Exception ex)
             {
                 Logger.Log($"Failed to save history entry: {ex.Message}");
             }
         }
+        Changed?.Invoke();
+    }
+
+    /// <summary>Changes one stored entry in place.</summary>
+    public static void Update(string id, Action<HistoryEntry> change)
+    {
+        lock (Lock)
+        {
+            var entries = Load();
+            var entry = entries.FirstOrDefault(e => e.Id == id && id.Length > 0);
+            if (entry == null) return;
+            change(entry);
+            try { JsonFile.Save(HistoryPath, entries); }
+            catch (Exception ex) { Logger.Log($"Failed to update history entry: {ex.Message}"); }
+        }
+        Changed?.Invoke();
     }
 
     public static void Clear()
@@ -61,5 +66,6 @@ public static class HistoryStore
             }
             catch { /* ignore */ }
         }
+        Changed?.Invoke();
     }
 }

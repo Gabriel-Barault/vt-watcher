@@ -41,8 +41,8 @@ Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
 [CustomMessages]
 en.AppComment=Scans new downloads with VirusTotal
 fr.AppComment=Analyse les nouveaux téléchargements avec VirusTotal
-en.DeleteData=Also delete your VT Watcher settings, API key and scan history?%n%nChoose No if you plan to reinstall.
-fr.DeleteData=Supprimer aussi vos paramètres, votre clé API et l'historique des analyses ?%n%nChoisissez Non si vous pensez réinstaller VT Watcher.
+en.DeleteData=Also delete your VT Watcher settings, API key, scan history and quarantined files?%n%nChoose No if you plan to reinstall.
+fr.DeleteData=Supprimer aussi vos paramètres, votre clé API, l'historique et les fichiers en quarantaine ?%n%nChoisissez Non si vous pensez réinstaller VT Watcher.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
@@ -91,6 +91,7 @@ begin
     StopApp();
     { The app registers its own startup entry, so it has to be removed by hand. }
     RegDeleteValue(HKEY_CURRENT_USER, RunKey, 'VTWatcherApp');
+    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\Classes\*\shell\VTWatcher');
     if SuppressibleMsgBox(CustomMessage('DeleteData'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
       DelTree(ExpandConstant('{localappdata}\VTWatcherApp'), True, True, True);
   end;

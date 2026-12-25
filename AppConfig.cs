@@ -11,7 +11,16 @@ public class AppConfig
     public string WatchFolder { get; set; } =
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + @"\Downloads";
     public bool IncludeSubfolders { get; set; } = true;
-    public List<string> Extensions { get; set; } = new() { ".exe" };
+    public List<string> Extensions { get; set; } = FileTypes.Defaults();
+
+    /// <summary>Move files with a DANGER verdict to quarantine automatically. Off unless the user turns it on.</summary>
+    public bool QuarantineDangerous { get; set; }
+
+    /// <summary>"Scan with VT Watcher" in the right-click menu of files.</summary>
+    public bool ExplorerMenu { get; set; } = true;
+
+    /// <summary>0 in files written before 1.1, which only knew .exe and .msi.</summary>
+    public int ConfigVersion { get; set; }
 
     /// <summary>UI theme: System (follows Windows app mode), Light or Dark. Stored as text in config.json.</summary>
     [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -21,11 +30,9 @@ public class AppConfig
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public AppLanguage Language { get; set; } = AppLanguage.System;
 
-    private static string ConfigDir =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VTWatcherApp");
-
-    private static string ConfigPath => Path.Combine(ConfigDir, "config.json");
-    public static string LogPath => Path.Combine(ConfigDir, "vtwatcher.log");
+    private static string ConfigDir => AppPaths.DataDir;
+    private static string ConfigPath => AppPaths.File("config.json");
+    public static string LogPath => AppPaths.File("vtwatcher.log");
 
     public static AppConfig Load()
     {
@@ -36,11 +43,21 @@ public class AppConfig
             {
                 var json = File.ReadAllText(ConfigPath);
                 var cfg = JsonSerializer.Deserialize<AppConfig>(json);
-                if (cfg != null) return cfg;
+                if (cfg != null) return Upgrade(cfg);
             }
         }
         catch { /* fall through to defaults */ }
-        return new AppConfig();
+        return Upgrade(new AppConfig());
+    }
+
+    private static AppConfig Upgrade(AppConfig cfg)
+    {
+        if (cfg.ConfigVersion < 2)
+        {
+            cfg.Extensions = FileTypes.Defaults();
+            cfg.ConfigVersion = 2;
+        }
+        return cfg;
     }
 
     public void Save()

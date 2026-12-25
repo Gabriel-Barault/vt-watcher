@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 
@@ -12,14 +13,10 @@ public class EngineHit
 
 public class ScanResult
 {
-    public bool Found;
     public int Malicious;
     public int Suspicious;
     public int Total;
     public string Hash = "";
-    public bool Pending;
-    public bool TooLarge;
-    public string? Error;
 
     // Confidence-tier inputs (see VERDICT_TIERS_SPEC.md). All optional on VT's side -> safe defaults.
     public List<EngineHit> Hits = new();       // engines with category malicious or suspicious
@@ -31,130 +28,145 @@ public class ScanResult
     public List<string> YaraRuleNames = new();
 }
 
-public class VtClient
-{
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(60) };
-    private readonly string _apiKey;
-    private const long MaxUploadBytes = 32L * 1024 * 1024;
+public enum VtFailure { NoKey, BadKey, Offline, Quota, Server, FileBusy, TooLarge, Refused }
 
-    public VtClient(string apiKey)
+public sealed class VtException : Exception
+{
+    public VtFailure Failure { get; }
+    public VtException(VtFailure failure, string message) : base(message) { Failure = failure; }
+}
+
+/// <summary>Single VirusTotal requests; ScanService decides what to ask and when to retry.</summary>
+public sealed class VtClient
+{
+    public const long SimpleUploadBytes = 32L * 1024 * 1024;
+    public const long MaxUploadBytes = 650L * 1024 * 1024;
+
+    public static string ApiBase { get; set; } = "https://www.virustotal.com/api/v3";
+
+    // Timeouts are per request: a 650 MB upload needs far longer than a lookup.
+    private static readonly HttpClient Http = new() { Timeout = Timeout.InfiniteTimeSpan };
+    private static readonly TimeSpan Short = TimeSpan.FromSeconds(60);
+    private readonly string _apiKey;
+
+    public VtClient(string apiKey) { _apiKey = apiKey; }
+
+    /// <summary>The existing report, or null if VirusTotal has no finished one for this hash.</summary>
+    public async Task<ScanResult?> LookupAsync(string sha256, CancellationToken ct)
     {
-        _apiKey = apiKey;
-        _http.DefaultRequestHeaders.Add("x-apikey", _apiKey);
+        using var doc = await SendAsync(HttpMethod.Get, $"{ApiBase}/files/{sha256}", null, Short, ct, notFoundIsNull: true);
+        if (doc == null || !TryAttributes(doc, out var attrs)) return null;
+        var result = new ScanResult { Hash = sha256 };
+        ReadStats(attrs, "last_analysis_stats", result);
+        // A file uploaded moments ago has a report with no engine results yet. That is not "0 detections".
+        if (result.Total == 0) return null;
+        ParseEngineResults(attrs, "last_analysis_results", result);
+        ParseCommunity(attrs, result);
+        return result;
     }
 
-    public async Task<ScanResult> ScanFileAsync(string filePath, string sha256)
+    /// <summary>Uploads a file and returns the analysis id to poll.</summary>
+    public async Task<string> UploadAsync(Stream stream, long length, string name, CancellationToken ct)
     {
+        if (length > MaxUploadBytes) throw new VtException(VtFailure.TooLarge, "over 650 MB");
+        var url = $"{ApiBase}/files";
+        if (length > SimpleUploadBytes)
+        {
+            using var urlDoc = await SendAsync(HttpMethod.Get, $"{ApiBase}/files/upload_url", null, Short, ct);
+            url = urlDoc!.RootElement.GetProperty("data").GetString()!;
+            // The documented sample is http://; never send a file or the key unencrypted.
+            if (url.StartsWith("http://www.virustotal.com", StringComparison.OrdinalIgnoreCase)) url = "https" + url[4..];
+        }
+
+        // Written the way browsers do it: the large-file endpoint answers 400 to .NET's default form
+        // (quoted boundary, unquoted names, extra filename* field).
+        var boundary = "----VTWatcher" + Guid.NewGuid().ToString("N");
+        using var form = new MultipartFormDataContent(boundary);
+        form.Headers.Remove("Content-Type");
+        form.Headers.TryAddWithoutValidation("Content-Type", "multipart/form-data; boundary=" + boundary);
+        var safeName = string.Concat(name.Select(c => c is >= ' ' and <= '~' and not '"' and not '\\' ? c : '_'));
+        var file = new StreamContent(stream);
+        file.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        file.Headers.ContentLength = length;   // zip entry streams cannot report it themselves
+        file.Headers.TryAddWithoutValidation("Content-Disposition", $"form-data; name=\"file\"; filename=\"{safeName}\"");
+        form.Add(file);
+
+        // At least 5 minutes, plus enough for a slow 1 Mbit/s uplink.
+        var timeout = TimeSpan.FromMinutes(5) + TimeSpan.FromSeconds(length / 125_000.0);
+        using var doc = await SendAsync(HttpMethod.Post, url, form, timeout, ct);
+        return doc!.RootElement.GetProperty("data").GetProperty("id").GetString()!;
+    }
+
+    /// <summary>The finished analysis, or null while engines are working. Total can be 0: no engine could read it.</summary>
+    public async Task<ScanResult?> PollAsync(string analysisId, string sha256, CancellationToken ct)
+    {
+        using var doc = await SendAsync(HttpMethod.Get, $"{ApiBase}/analyses/{Uri.EscapeDataString(analysisId)}", null, Short, ct);
+        if (!TryAttributes(doc!, out var attrs)) return null;
+        if (!attrs.TryGetProperty("status", out var status) || status.GetString() != "completed") return null;
+
         var result = new ScanResult { Hash = sha256 };
+        ReadStats(attrs, "stats", result);
+        ParseEngineResults(attrs, "results", result);
 
+        // The analysis endpoint carries no community data; fetch the file report once for it.
         try
         {
-            var reportResp = await _http.GetAsync($"https://www.virustotal.com/api/v3/files/{sha256}");
-            if (reportResp.IsSuccessStatusCode)
-            {
-                var json = await reportResp.Content.ReadAsStringAsync();
-                using var doc = JsonDocument.Parse(json);
-                var stats = doc.RootElement.GetProperty("data").GetProperty("attributes").GetProperty("last_analysis_stats");
-                result.Found = true;
-                result.Malicious = stats.GetProperty("malicious").GetInt32();
-                result.Suspicious = stats.GetProperty("suspicious").GetInt32();
-                result.Total = result.Malicious + result.Suspicious
-                    + stats.GetProperty("harmless").GetInt32()
-                    + stats.GetProperty("undetected").GetInt32();
-                var fileAttrs = doc.RootElement.GetProperty("data").GetProperty("attributes");
-                ParseEngineResults(fileAttrs, "last_analysis_results", result);
-                ParseCommunity(fileAttrs, result);
-                return result;
-            }
-            else if (reportResp.StatusCode != System.Net.HttpStatusCode.NotFound)
-            {
-                result.Error = $"Lookup failed: {(int)reportResp.StatusCode}";
-                return result;
-            }
+            using var report = await SendAsync(HttpMethod.Get, $"{ApiBase}/files/{sha256}", null, Short, ct, notFoundIsNull: true);
+            if (report != null && TryAttributes(report, out var a)) ParseCommunity(a, result);
         }
-        catch (Exception ex)
-        {
-            result.Error = $"Lookup exception: {ex.Message}";
-            return result;
-        }
-
-        // Unknown hash - upload for scanning
-        var fileInfo = new FileInfo(filePath);
-        if (fileInfo.Length > MaxUploadBytes)
-        {
-            result.TooLarge = true;
-            return result;
-        }
-
-        try
-        {
-            using var content = new MultipartFormDataContent();
-            await using var fs = File.OpenRead(filePath);
-            var streamContent = new StreamContent(fs);
-            streamContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-            content.Add(streamContent, "file", Path.GetFileName(filePath));
-
-            var uploadResp = await _http.PostAsync("https://www.virustotal.com/api/v3/files", content);
-            uploadResp.EnsureSuccessStatusCode();
-            var uploadJson = await uploadResp.Content.ReadAsStringAsync();
-            using var uploadDoc = JsonDocument.Parse(uploadJson);
-            var analysisId = uploadDoc.RootElement.GetProperty("data").GetProperty("id").GetString();
-
-            string status = "queued";
-            int attempts = 0;
-            JsonElement analysisData = default;
-            while (status != "completed" && attempts < 30)
-            {
-                await Task.Delay(10000);
-                attempts++;
-                var analysisResp = await _http.GetAsync($"https://www.virustotal.com/api/v3/analyses/{analysisId}");
-                analysisResp.EnsureSuccessStatusCode();
-                var analysisJson = await analysisResp.Content.ReadAsStringAsync();
-                using var analysisDoc = JsonDocument.Parse(analysisJson);
-                analysisData = analysisDoc.RootElement.GetProperty("data").GetProperty("attributes").Clone();
-                status = analysisData.GetProperty("status").GetString() ?? "queued";
-            }
-
-            if (status == "completed")
-            {
-                var stats = analysisData.GetProperty("stats");
-                result.Found = true;
-                result.Malicious = stats.GetProperty("malicious").GetInt32();
-                result.Suspicious = stats.GetProperty("suspicious").GetInt32();
-                result.Total = result.Malicious + result.Suspicious
-                    + stats.GetProperty("harmless").GetInt32()
-                    + stats.GetProperty("undetected").GetInt32();
-                ParseEngineResults(analysisData, "results", result);
-
-                // The analysis endpoint carries no community data; fetch the file report once for it.
-                try
-                {
-                    var followResp = await _http.GetAsync($"https://www.virustotal.com/api/v3/files/{sha256}");
-                    if (followResp.IsSuccessStatusCode)
-                    {
-                        var followJson = await followResp.Content.ReadAsStringAsync();
-                        using var followDoc = JsonDocument.Parse(followJson);
-                        if (followDoc.RootElement.TryGetProperty("data", out var fd)
-                            && fd.TryGetProperty("attributes", out var fa))
-                            ParseCommunity(fa, result);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Logger.Log($"Community-data follow-up failed (non-fatal): {ex.Message}");
-                }
-            }
-            else
-            {
-                result.Pending = true;
-            }
-        }
-        catch (Exception ex)
-        {
-            result.Error = $"Upload exception: {ex.Message}";
-        }
-
+        catch (VtException ex) { Logger.Log($"Community-data follow-up failed (non-fatal): {ex.Message}"); }
         return result;
+    }
+
+    private async Task<JsonDocument?> SendAsync(HttpMethod method, string url, HttpContent? content, TimeSpan timeout,
+        CancellationToken ct, bool notFoundIsNull = false)
+    {
+        await RateLimiter.WaitAsync(ct);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(timeout);
+        try
+        {
+            using var request = new HttpRequestMessage(method, url) { Content = content };
+            request.Headers.Add("x-apikey", _apiKey);
+            using var response = await Http.SendAsync(request, limit.Token);
+            if (notFoundIsNull && response.StatusCode == HttpStatusCode.NotFound) return null;
+            if (!response.IsSuccessStatusCode)
+            {
+                int code = (int)response.StatusCode;
+                throw new VtException(code switch
+                {
+                    401 or 403 => VtFailure.BadKey,
+                    413 => VtFailure.TooLarge,
+                    429 => VtFailure.Quota,
+                    >= 400 and < 500 => VtFailure.Refused,
+                    _ => VtFailure.Server
+                }, $"HTTP {code} {Shorten(await response.Content.ReadAsStringAsync(limit.Token))}");
+            }
+            return JsonDocument.Parse(await response.Content.ReadAsStringAsync(limit.Token));
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new VtException(VtFailure.Offline, "timed out"); }
+        catch (HttpRequestException ex) { throw new VtException(VtFailure.Offline, ex.Message); }
+        // e.g. a hotel Wi-Fi sign-in page answering instead of VirusTotal
+        catch (JsonException ex) { throw new VtException(VtFailure.Server, ex.Message); }
+    }
+
+    private static string Shorten(string s) => (s.Length > 300 ? s[..300] : s).ReplaceLineEndings(" ");
+
+    private static bool TryAttributes(JsonDocument doc, out JsonElement attrs)
+    {
+        attrs = default;
+        return doc.RootElement.ValueKind == JsonValueKind.Object
+            && doc.RootElement.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object
+            && data.TryGetProperty("attributes", out attrs) && attrs.ValueKind == JsonValueKind.Object;
+    }
+
+    private static void ReadStats(JsonElement attrs, string propName, ScanResult result)
+    {
+        if (!attrs.TryGetProperty(propName, out var stats) || stats.ValueKind != JsonValueKind.Object) return;
+        int Get(string n) => stats.TryGetProperty(n, out var v) && v.TryGetInt32(out var i) ? i : 0;
+        result.Malicious = Get("malicious");
+        result.Suspicious = Get("suspicious");
+        result.Total = result.Malicious + result.Suspicious + Get("harmless") + Get("undetected");
     }
 
     /// <summary>Collects malicious/suspicious engines from an object keyed by engine name. Never throws.</summary>
@@ -217,5 +229,32 @@ public class VtClient
             }
         }
         catch (Exception ex) { Logger.Log($"Community data parse failed (non-fatal): {ex.Message}"); }
+    }
+}
+
+/// <summary>The free API allows 4 requests a minute; going over answers 429 and wastes the attempt.</summary>
+public static class RateLimiter
+{
+    public static int MaxPerWindow { get; set; } = 4;
+    public static TimeSpan Window { get; set; } = TimeSpan.FromSeconds(61);
+
+    private static readonly SemaphoreSlim Gate = new(1);
+    private static readonly Queue<DateTime> Sent = new();
+
+    public static async Task WaitAsync(CancellationToken ct)
+    {
+        await Gate.WaitAsync(ct);
+        try
+        {
+            while (true)
+            {
+                var now = DateTime.UtcNow;
+                while (Sent.Count > 0 && now - Sent.Peek() >= Window) Sent.Dequeue();
+                if (Sent.Count < MaxPerWindow) { Sent.Enqueue(now); return; }
+                var wait = Window - (now - Sent.Peek());
+                await Task.Delay(wait > TimeSpan.Zero ? wait : TimeSpan.FromMilliseconds(10), ct);
+            }
+        }
+        finally { Gate.Release(); }
     }
 }

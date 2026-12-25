@@ -78,6 +78,13 @@ public class RoundedButton : Button, IThemed
                 text = Theme.Foreground; break;
         }
 
+        if (!Enabled)
+        {
+            fill = Theme.Card;
+            border = Theme.Border;
+            text = Theme.Blend(Theme.Card, Theme.MutedForeground, 0.6);
+        }
+
         using (var bg = new SolidBrush(fill)) g.FillPath(bg, path);
         using (var pen = new Pen(border, 1f)) g.DrawPath(pen, path);
 
@@ -93,6 +100,7 @@ public class RoundedButton : Button, IThemed
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
     }
 
+    protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
     protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
     protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
 

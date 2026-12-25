@@ -10,13 +10,16 @@ public class SettingsForm : Form
     private FieldBox _folderBox = null!;
     private ThemedCheckBox _subfoldersCheck = null!;
     private ThemedCheckBox _extExe = null!;
-    private ThemedCheckBox _extMsi = null!;
+    private ThemedCheckBox _extScripts = null!, _extIso = null!, _extZip = null!;
+    private ToggleSwitch _quarantine = null!, _explorerMenu = null!;
+    private readonly Func<(VerdictTier Tier, string Text)> _status;
     private StatusBadge _statusBadge = null!;
     private readonly Dictionary<ThemeMode, RoundedButton> _themeButtons = new();
     private readonly Dictionary<AppLanguage, RoundedButton> _languageButtons = new();
 
-    public SettingsForm(AppConfig config, Icon appIcon)
+    public SettingsForm(AppConfig config, Icon appIcon, Func<(VerdictTier Tier, string Text)> status)
     {
+        _status = status;
         _config = config;
         _appIcon = appIcon;
         BuildUi();
@@ -161,14 +164,30 @@ public class SettingsForm : Form
             Checked = true, Enabled = false,
             Margin = new Padding(0, 0, 0, 8)
         };
-        Loc.Bind(_extExe, ".exe  (programs, always scanned)");
+        Loc.Bind(_extExe, ".exe, .msi, .scr  (programs, always scanned)");
         watchCard.Controls.Add(_extExe);
-        _extMsi = new ThemedCheckBox { Margin = new Padding(0) };
-        Loc.Bind(_extMsi, ".msi  (installers)");
-        watchCard.Controls.Add(_extMsi);
+        ThemedCheckBox TypeBox(string text, int gap)
+        {
+            var box = new ThemedCheckBox { Margin = new Padding(0, 0, 0, gap) };
+            Loc.Bind(box, text);
+            watchCard.Controls.Add(box);
+            return box;
+        }
+        _extScripts = TypeBox(".bat, .cmd, .ps1, .vbs, .js, .lnk  (scripts and shortcuts, not in subfolders)", 8);
+        _extIso = TypeBox(".iso  (disc images)", 8);
+        _extZip = TypeBox(".zip  (checks the programs inside)", 0);
         root.Controls.Add(watchCard);
 
-        // ---------- Card 3: appearance ----------
+        // ---------- Card 3: protection ----------
+        var protectCard = new Card { Margin = new Padding(0, 0, 0, 12) };
+        protectCard.Controls.Add(ToggleRow("Quarantine dangerous files",
+            "Moves files rated DANGER to a safe place where they can't run.", out _quarantine));
+        var menuRow = ToggleRow("Right-click menu", "Adds \"Scan with VT Watcher\" to files in Explorer.", out _explorerMenu);
+        menuRow.Margin = new Padding(0, 16, 0, 0);
+        protectCard.Controls.Add(menuRow);
+        root.Controls.Add(protectCard);
+
+        // ---------- Card 4: appearance ----------
         var themeCard = new Card { Margin = new Padding(0, 0, 0, 16) };
         themeCard.Controls.Add(ChoiceRow("Appearance", "System follows your Windows app mode.", _themeButtons,
             new[] { (ThemeMode.System, "System"), (ThemeMode.Light, "Light"), (ThemeMode.Dark, "Dark") }, ChooseTheme));
@@ -288,6 +307,36 @@ public class SettingsForm : Form
         return row;
     }
 
+    /// <summary>Title + help text on the left, a switch on the right. Clicking the text works too.</summary>
+    private static TableLayoutPanel ToggleRow(string title, string help, out ToggleSwitch toggle)
+    {
+        var row = new TableLayoutPanel
+        {
+            ColumnCount = 2, RowCount = 2, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Fill, Margin = new Padding(0)
+        };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var titleLabel = Section(title);
+        var helpLabel = Theme.MakeLabel(help, TextRole.Muted);
+        helpLabel.Margin = new Padding(0, 4, 0, 0);
+        Loc.Bind(helpLabel, help);
+
+        var sw = new ToggleSwitch { Anchor = AnchorStyles.Right, Margin = new Padding(16, 0, 0, 0) };
+        void Name() { sw.AccessibleName = Loc.T(title); sw.AccessibleDescription = Loc.T(help); }
+        Name();
+        Loc.Changed += Name;
+        sw.Disposed += (s, e) => Loc.Changed -= Name;
+        foreach (var l in new[] { titleLabel, helpLabel }) l.Click += (s, e) => sw.Checked = !sw.Checked;
+
+        row.Controls.Add(titleLabel, 0, 0);
+        row.Controls.Add(helpLabel, 0, 1);
+        row.Controls.Add(sw, 1, 0);
+        row.SetRowSpan(sw, 2);
+        toggle = sw;
+        return row;
+    }
+
     private static Label Section(string text)
     {
         var l = Theme.MakeLabel(text, TextRole.Section);
@@ -311,8 +360,11 @@ public class SettingsForm : Form
         UpdateThemeButtons();
     }
 
-    private void UpdateStatus() => _statusBadge.SetState(_config.HasApiKey(),
-        Loc.T(_config.HasApiKey() ? "Active and scanning" : "Not configured - scanning paused"));
+    public void UpdateStatus()
+    {
+        var (tier, text) = _status();
+        _statusBadge.SetTier(tier, text);
+    }
 
     private void UpdateThemeButtons()
     {
@@ -325,7 +377,11 @@ public class SettingsForm : Form
         _apiKeyBox.Text = _config.GetApiKeyPlain();
         _folderBox.Text = _config.WatchFolder;
         _subfoldersCheck.Checked = _config.IncludeSubfolders;
-        _extMsi.Checked = _config.Extensions.Contains(".msi");
+        _extScripts.Checked = FileTypes.Scripts.All(_config.Extensions.Contains);
+        _extIso.Checked = FileTypes.DiscImages.All(_config.Extensions.Contains);
+        _extZip.Checked = FileTypes.Zips.All(_config.Extensions.Contains);
+        _quarantine.Checked = _config.QuarantineDangerous;
+        _explorerMenu.Checked = _config.ExplorerMenu;
         UpdateStatus();
         UpdateThemeButtons();
     }
@@ -343,8 +399,12 @@ public class SettingsForm : Form
         _config.WatchFolder = _folderBox.Text;
         _config.IncludeSubfolders = _subfoldersCheck.Checked;
 
-        var extensions = new List<string> { ".exe" };
-        if (_extMsi.Checked) extensions.Add(".msi");
+        var extensions = FileTypes.Programs.ToList();
+        if (_extScripts.Checked) extensions.AddRange(FileTypes.Scripts);
+        if (_extIso.Checked) extensions.AddRange(FileTypes.DiscImages);
+        if (_extZip.Checked) extensions.AddRange(FileTypes.Zips);
+        _config.QuarantineDangerous = _quarantine.Checked;
+        _config.ExplorerMenu = _explorerMenu.Checked;
         _config.Extensions = extensions;
 
         _config.Save();

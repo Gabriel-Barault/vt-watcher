@@ -1,6 +1,6 @@
 namespace VTWatcherApp;
 
-public enum VerdictTier { Clean, LowConfidence, Suspicious, Malicious, Pending, TooLarge, NoKey, Error }
+public enum VerdictTier { Clean, LowConfidence, Suspicious, Malicious, Pending, TooLarge, NoKey, Error, Skipped }
 
 public sealed record Verdict(VerdictTier Tier, VerdictTier EngineTier, VerdictTier CommunityTier, string ReasonSummary);
 
@@ -25,7 +25,7 @@ public static class VerdictClassifier
 
     public static VerdictTier Max(VerdictTier a, VerdictTier b) => Rank(a) >= Rank(b) ? a : b;
 
-    private static int Rank(VerdictTier t) => t switch
+    public static int Rank(VerdictTier t) => t switch
     {
         VerdictTier.Clean => 0, VerdictTier.LowConfidence => 1, VerdictTier.Suspicious => 2, VerdictTier.Malicious => 3, _ => -1
     };
