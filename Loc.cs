@@ -15,7 +15,15 @@ public static class Loc
     public static bool IsFrench { get; private set; }
     public static event Action? Changed;
 
-    // CultureInfo is useless here: the app is built with InvariantGlobalization.
+    /// <summary>Same number and date formats on every PC. Call first thing in Main.</summary>
+    public static void FixFormats()
+    {
+        var c = System.Globalization.CultureInfo.InvariantCulture;
+        System.Globalization.CultureInfo.DefaultThreadCurrentCulture = System.Globalization.CultureInfo.DefaultThreadCurrentUICulture = c;
+        System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.CurrentUICulture = c;
+    }
+
+    // Asked from Windows directly: FixFormats hides the user's language from CultureInfo.
     [DllImport("kernel32.dll")]
     private static extern ushort GetUserDefaultUILanguage();
 

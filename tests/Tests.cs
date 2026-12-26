@@ -19,6 +19,7 @@ static class Tests
     [STAThread]
     static int Main(string[] args)
     {
+        Loc.FixFormats();
         if (args is [YaraEngine.Argument]) { YaraEngine.Serve(); return 0; }   // the app starts itself again as a helper
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
@@ -38,7 +39,7 @@ static class Tests
             foreach (var t in new Action[] { Baseline, NewFile, RenamedDownload, Refused, MovedFolder, CatchUp, Offline, BadKeyAndQuota, NoKey, SlowScan,
                 RestartKeepsQueue, FreshReportWithoutResults, NoEngineResult, FolderMissing, NewTypesDontUploadOldFiles, Scripts, Zips, LockedZip,
                 Large, TooLarge, Consent, QuarantineOff, QuarantineOn, QuarantineLocked, QuarantineChanged, Upgrade, Updates, KeyCheck, StillChecking, Unseen, Vendors, TwoFolders, DriveComesBack, KnownFrom11, Origins, Background, Advices, Disguised, RuleNames, RuleVerdicts, RuleScans, RulesDownload,
-                Glances /* last: a control on this thread makes .Wait() on async code hang */ }) Run(t);
+                Glances /* from here on: a control on this thread makes .Wait() on async code hang */, FrenchKeyboard }) Run(t);
             if (args.Length > 0) Screens(args[0]);
         }
         finally { try { Directory.Delete(Root, true); } catch { } }
@@ -102,6 +103,32 @@ static class Tests
         var p = Path.Combine(Dir, name);
         File.Move(tmp, p);
         return p;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern IntPtr SendMessage(IntPtr window, int message, IntPtr w, IntPtr l);
+
+    /// <summary>Windows tells a window that the keyboard language changed. 1.6.0 showed an error for any language.</summary>
+    static void FrenchKeyboard()
+    {
+        Exception? error = null;
+        ThreadExceptionEventHandler caught = (s, e) => error ??= e.Exception;
+        Application.ThreadException += caught;
+        try
+        {
+            using var form = new ResultForm(SystemIcons.Application, new HistoryEntry { FileName = "a.exe" }, _ => { }, () => { });
+            InputLanguage? seen = null;
+            form.InputLanguageChanged += (s, e) => seen = e.InputLanguage;
+            foreach (var layout in new[] { 0x040C040C, 0x08130813, 0x04090409 })   // French, Dutch (Belgium), English
+            {
+                error = null;
+                SendMessage(form.Handle, 0x0051 /* WM_INPUTLANGCHANGE */, IntPtr.Zero, (IntPtr)layout);
+                Check(error == null, $"keyboard {layout:X8}: {error?.Message}\n{error?.StackTrace}");
+            }
+            Check(seen != null, "the window got the message");
+        }
+        finally { Application.ThreadException -= caught; }
+        Check(1.5.ToString() == "1.5" && Task.Run(() => 1.5.ToString()).Result == "1.5", "number format does not depend on the PC");
     }
 
     static void RateLimit()

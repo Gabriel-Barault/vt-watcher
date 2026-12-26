@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>VTWatcher</AssemblyName>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>1.6.0</Version>
+    <Version>1.6.1</Version>
     <!-- "owner/name" of the PUBLIC GitHub repo whose releases announce updates. Empty = no update check. -->
     <UpdateRepo>Gabriel-Barault/vt-watcher</UpdateRepo>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
@@ -16,7 +16,8 @@
     <Product>VT Watcher</Product>
     <Company>VT Watcher</Company>
     <Description>VT Watcher</Description>
-    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Must stay false: Windows Forms looks up the keyboard language and throws without culture data. See Loc.FixFormats. -->
+    <InvariantGlobalization>false</InvariantGlobalization>
     <DisableWinFormsProjectAnalyzers>true</DisableWinFormsProjectAnalyzers>
     <NoWarn>$(NoWarn);WFO1000</NoWarn>
   </PropertyGroup>
