@@ -15,7 +15,8 @@ Needs 64-bit Windows 10 (1809) or later.
 ## What it does
 
 - Scans new programs, scripts, shortcuts, disc images and the programs inside zip files.
-- Explains each verdict: Clean, Low confidence, Review recommended or DANGER.
+- Explains each result in plain words: what it means, what to do and why. It looks at which antivirus engines reacted, how long VirusTotal has known the file, who signed it and which site it came from.
+- Warns about programs that pretend to be documents, like `invoice.pdf.exe`.
 - Says so when a file could not be checked, and tries again by itself.
 - Keeps results that need your attention in the Windows notification center. The rest are short pop-ups that leave nothing behind.
 - Watches up to five folders.
@@ -23,11 +24,15 @@ Needs 64-bit Windows 10 (1809) or later.
 - Adds "Scan with VT Watcher" to the right-click menu.
 - Updates itself when you click **Update now**. It never installs anything without asking, and refuses an installer that is not signed with the project's own update key.
 
+![Explanation of a result](docs/result.png)
+
 ![Settings](docs/settings.png)
 
 ## Privacy
 
 Files are looked up by fingerprint (SHA-256) first. **Programs and scripts VirusTotal has never seen are uploaded to it**, where its partners and customers can access them. From a zip, only the unknown programs and scripts inside are sent. Right-clicked documents are uploaded only if you agree.
+
+The signature and the download site are read on your PC. Only the name of the site is kept, never the full address.
 
 Your API key is stored encrypted for your Windows account. The app contacts only VirusTotal, and GitHub once a day to look for updates.
 

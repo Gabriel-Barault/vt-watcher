@@ -23,6 +23,7 @@ public class TrayAppContext : ApplicationContext
     private readonly System.Windows.Forms.Timer _uploadingTimer = new() { Interval = 1500 };
     private SettingsForm? _settingsForm;
     private HistoryForm? _historyForm;
+    private ResultForm? _resultForm;
     private static ToastQueue? _toasts;
     private static TrayAppContext? _instance;
     private readonly Control _ui = new();   // marshals watcher events onto the UI thread
@@ -170,9 +171,24 @@ public class TrayAppContext : ApplicationContext
             return;
         }
 
-        _historyForm = new HistoryForm(_appIcon, e => _scans.ScanNow(e.FullPath, e.Id.Length > 0 ? e.Id : null));
+        _historyForm = new HistoryForm(_appIcon, Recheck, OpenResult);
         _historyForm.Show();
         SeenAll();
+    }
+
+    private void Recheck(HistoryEntry e) => _scans.ScanNow(e.FullPath, e.Id.Length > 0 ? e.Id : null);
+
+    /// <summary>The explanation of one result. One window at a time: a new one takes the place of the last.</summary>
+    private void OpenResult(HistoryEntry entry)
+    {
+        if (_resultForm is { IsDisposed: false } open && (open.EntryId != entry.Id || entry.Id.Length == 0)) open.Close();
+        if (_resultForm is not { IsDisposed: false }) _resultForm = new ResultForm(_appIcon, entry, Recheck, OpenQuarantine);
+        _resultForm.Show();
+        if (_resultForm.WindowState == FormWindowState.Minimized) _resultForm.WindowState = FormWindowState.Normal;
+        _resultForm.Activate();
+        if (entry.Id.Length == 0) return;
+        Toasts.Remove(entry.Id);
+        if (entry.Unseen) HistoryStore.MarkSeen(entry.Id);
     }
 
     private void OpenQuarantine()
@@ -208,7 +224,8 @@ public class TrayAppContext : ApplicationContext
     private void OnFinished(HistoryEntry e, bool manual)
     {
         _waitingFor.Remove(e.FileName);
-        var target = e.QuarantineId.Length > 0 ? "quarantine" : "history";
+        var target = "result/" + e.Id;
+        var advice = Advice.For(e);
         void Toast(string title, string text, ToastKind kind)
         {
             if (ShowBalloon(title, text, kind, target, e.Id, e.Link) && e.Unseen) HistoryStore.Update(e.Id, x => x.Notified = true);
@@ -229,10 +246,13 @@ public class TrayAppContext : ApplicationContext
                     Toast(Loc.T("DANGER: {0}", name), Loc.T("DO NOT RUN IT. {0}.", reason), ToastKind.Malicious);
                     break;
                 case VerdictTier.Suspicious:
-                    Toast(Loc.T("Review recommended: {0}", name), Loc.T("{0}. Worth a manual look before running.", reason), ToastKind.Suspicious);
+                    Toast(Loc.T("Review recommended: {0}", name), $"{advice.Headline}. {reason}.", ToastKind.Suspicious);
                     break;
                 case VerdictTier.LowConfidence:
-                    Toast(Loc.T("Low-confidence flag: {0}", name), Loc.T("{0}. Likely a false positive, but you can review the report.", reason), ToastKind.LowConfidence);
+                    Toast(Loc.T("Low-confidence flag: {0}", name), $"{advice.Headline}. {reason}.", advice.Kind);
+                    break;
+                case VerdictTier.Clean when advice.Kind == ToastKind.Suspicious:   // no detection, but it hides what it is
+                    Toast(Loc.T("Be careful: {0}", name), advice.Action, ToastKind.Suspicious);
                     break;
                 default:
                     Toast(Loc.T("Clean: {0}", e.FileName), $"{reason}.", ToastKind.Clean);
@@ -421,7 +441,13 @@ public class TrayAppContext : ApplicationContext
 
     private void Open(string target)
     {
-        switch (target.Trim('/').ToLowerInvariant())
+        target = target.Trim('/').ToLowerInvariant();
+        if (target.StartsWith("result/") && HistoryStore.Load().FirstOrDefault(e => e.Id == target[7..] && e.Id.Length > 0) is { } entry)
+        {
+            OpenResult(entry);
+            return;
+        }
+        switch (target)
         {
             case "settings": OpenSettings(); break;
             case "quarantine": OpenQuarantine(); break;

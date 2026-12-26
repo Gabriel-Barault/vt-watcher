@@ -23,6 +23,9 @@ public static class VerdictClassifier
         "packed", "anti-sandbox", "persistence", "escalate-priv", "hooking"
     };
 
+    public static List<string> MajorHits(IEnumerable<string> engines) =>
+        engines.Where(MajorVendors.Contains).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
     public static VerdictTier Max(VerdictTier a, VerdictTier b) => Rank(a) >= Rank(b) ? a : b;
 
     public static int Rank(VerdictTier t) => t switch
@@ -70,7 +73,7 @@ public static class VerdictClassifier
         int n = hitEngines.Count;
         var reason = n == 0 ? Loc.T("0/{0} engines flagged", total)
             : Loc.N(n, "1/{0} engines flagged", "{1}/{0} engines flagged", total, n);
-        var major = hitEngines.Where(MajorVendors.Contains).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var major = MajorHits(hitEngines);
         if (major.Count > 0)
             reason += Loc.N(major.Count, ", including {0} major vendor ({1})", ", including {0} major vendors ({1})",
                 major.Count, string.Join(", ", major));

@@ -26,6 +26,12 @@ public class ScanResult
     public List<string> Tags = new();
     public int YaraHits;
     public List<string> YaraRuleNames = new();
+
+    public DateTime? FirstSubmitted;   // UTC
+    public int UniqueSources;
+    public string ThreatName = "";
+    public string Signer = "";         // only if VirusTotal found the signature valid
+    public DateTime? SignerSince;
 }
 
 public enum VtFailure { NoKey, BadKey, Offline, Quota, Server, FileBusy, TooLarge, Refused }
@@ -245,6 +251,29 @@ public sealed class VtClient
             }
         }
         catch (Exception ex) { Logger.Log($"Community data parse failed (non-fatal): {ex.Message}"); }
+        ParseBackground(attrs, result);
+    }
+
+    /// <summary>How long VirusTotal has known the file, from how many senders, and who signed it. Never throws.</summary>
+    private static void ParseBackground(JsonElement attrs, ScanResult result)
+    {
+        static string Text(JsonElement o, string name) =>
+            o.ValueKind == JsonValueKind.Object && o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
+        try
+        {
+            if (attrs.TryGetProperty("first_submission_date", out var first) && first.TryGetInt64(out var unix) && unix > 0)
+                result.FirstSubmitted = DateTimeOffset.FromUnixTimeSeconds(unix).UtcDateTime;
+            if (attrs.TryGetProperty("unique_sources", out var sources) && sources.TryGetInt32(out var n)) result.UniqueSources = n;
+            if (attrs.TryGetProperty("popular_threat_classification", out var threat)) result.ThreatName = Text(threat, "suggested_threat_label");
+            if (attrs.TryGetProperty("signature_info", out var sig) && Text(sig, "verified") == "Signed")
+            {
+                result.Signer = Text(sig, "signers").Split(';')[0].Trim();
+                if (sig.TryGetProperty("signers details", out var details) && details.ValueKind == JsonValueKind.Array && details.GetArrayLength() > 0
+                    && DateTime.TryParseExact(Text(details[0], "valid from"), "hh:mm tt MM/dd/yyyy", System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.None, out var since)) result.SignerSince = since;
+            }
+        }
+        catch (Exception ex) { Logger.Log($"Background data parse failed (non-fatal): {ex.Message}"); }
     }
 }
 

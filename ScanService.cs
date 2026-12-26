@@ -24,6 +24,7 @@ public class ScanJob
     public List<ScanItem> Items = new();
     public int Skipped;            // things inside a zip that could not be checked
     public bool Locked;            // password-protected zip
+    public FileOrigin? Origin;     // read while preparing: quarantine may move the file later
     public bool? UploadAllowed;    // answer to "share this document with VirusTotal?"
     public int Attempts;
     public DateTime FirstSeen;
@@ -470,6 +471,7 @@ public sealed class ScanService : IDisposable
             }
         }
         else items.Add(new ScanItem { Hash = job.FileHash, Length = file.Length });
+        job.Origin = FileOrigin.Read(job.Path);
         job.Items = items;   // swapped in one go: the queue may be saved by another thread at any time
         job.Prepared = true;
     }
@@ -548,7 +550,9 @@ public sealed class ScanService : IDisposable
         Id = job.Id, Timestamp = DateTime.Now, FileName = System.IO.Path.GetFileName(job.Path), FullPath = job.Path,
         Status = status, FileHash = job.FileHash, Hash = job.Items.FirstOrDefault()?.Hash ?? "",
         Link = job.Items.Count > 0 ? ReportLink(job.Items[0].Hash) : "",
-        ItemsInside = job.Items.Count(i => i.Entry != null), ItemsSkipped = job.Skipped, Locked = job.Locked
+        ItemsInside = job.Items.Count(i => i.Entry != null), ItemsSkipped = job.Skipped, Locked = job.Locked,
+        Signature = job.Origin?.Signature ?? SignatureState.Unknown, Publisher = job.Origin?.Publisher ?? "",
+        PublisherSince = job.Origin?.PublisherSince, Site = job.Origin?.Site ?? ""
     };
 
     private static string ReportLink(string hash) => $"https://www.virustotal.com/gui/file/{hash}";
@@ -593,6 +597,9 @@ public sealed class ScanService : IDisposable
         entry.Tags = r.Tags.ToList(); entry.YaraRuleNames = r.YaraRuleNames.ToList();
         entry.EngineHits = r.Hits.Select(h => new HistoryEngineHit { EngineName = h.EngineName, Result = h.Result }).ToList();
         entry.InnerFile = item.Entry ?? "";
+        entry.FirstSubmitted = r.FirstSubmitted; entry.UniqueSources = r.UniqueSources; entry.ThreatName = r.ThreatName;
+        // A program inside a zip is never put on disk, so Windows can't check its signature: use VirusTotal's answer.
+        if (item.Entry != null && r.Signer.Length > 0) (entry.Signature, entry.Publisher, entry.PublisherSince) = (SignatureState.Valid, r.Signer, r.SignerSince);
         entry.ItemsSkipped = unchecked_;
         // "Clean" would promise too much when part of the zip could not be looked at.
         if (verdict.Tier == VerdictTier.Clean && unchecked_ > 0) entry.Status = "Incomplete";

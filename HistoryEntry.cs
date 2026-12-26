@@ -44,6 +44,15 @@ public class HistoryEntry
     public bool Unseen { get; set; }                   // DANGER not looked at or dismissed yet: keeps the tray icon red
     public bool Notified { get; set; }                 // its notification reached the notification center
 
+    // Added in 1.5, for the plain-words explanation. Empty in older entries.
+    public DateTime? FirstSubmitted { get; set; }      // UTC, when VirusTotal first saw the scanned program
+    public int UniqueSources { get; set; }             // how many different senders VirusTotal has seen it from
+    public string ThreatName { get; set; } = "";
+    public SignatureState Signature { get; set; }
+    public string Publisher { get; set; } = "";
+    public DateTime? PublisherSince { get; set; }      // start of the signing certificate
+    public string Site { get; set; } = "";             // host only, never the full address
+
     /// <summary>Effective tier: the stored Tier if valid, else derived from legacy Status. Never throws.</summary>
     [JsonIgnore]
     public VerdictTier ResolvedTier

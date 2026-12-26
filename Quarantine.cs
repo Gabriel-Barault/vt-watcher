@@ -40,6 +40,28 @@ public static class Quarantine
         }
     }
 
+    /// <summary>Worth offering for this result: something flagged it, or it hides what it is.</summary>
+    public static bool Offered(HistoryEntry e) => e.FileHash.Length > 0
+        && (e.ResolvedTier is VerdictTier.Malicious or VerdictTier.Suspicious or VerdictTier.LowConfidence || Advice.For(e).Kind == ToastKind.Suspicious);
+
+    /// <summary>For buttons: moves the file of a history entry in, or says why not. No confirmation: Restore undoes it.</summary>
+    public static bool TryAdd(IWin32Window owner, HistoryEntry entry)
+    {
+        try
+        {
+            var item = Add(entry.FullPath, entry.FileHash, entry.Tier, entry.Link);
+            HistoryStore.Update(entry.Id, x => { x.QuarantineId = item.Id; x.QuarantineFailed = false; });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Logger.Log($"Could not quarantine {entry.FullPath}: {ex.Message}");
+            MessageBox.Show(owner, Loc.T("Could not move {0} to quarantine. Close it if it is open, then try again.", entry.FileName) + "\n\n" + ex.Message,
+                "VT Watcher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+    }
+
     public static bool Contains(string id) => id.Length > 0 && File.Exists(DataPath(id));
 
     /// <summary>

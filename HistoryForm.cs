@@ -9,15 +9,16 @@ public class HistoryForm : Form
     private List<HistoryEntry> _entries = new();
     private Label _totalNum = null!, _cleanNum = null!, _flaggedNum = null!, _uncheckedNum = null!;
     private RoundedButton _openLinkBtn = null!, _recheckBtn = null!, _quarantineBtn = null!;
-    private readonly Action<HistoryEntry> _recheck;
+    private readonly Action<HistoryEntry> _recheck, _open;
     private DetailsPanel _details = null!;
     private Label _detailsText = null!;
     private TableLayoutPanel _content = null!;
     private FlowLayoutPanel _stats = null!, _buttons = null!;
     private bool _shown;
 
-    public HistoryForm(Icon appIcon, Action<HistoryEntry> recheck)
+    public HistoryForm(Icon appIcon, Action<HistoryEntry> recheck, Action<HistoryEntry> open)
     {
+        _open = open;
         _recheck = recheck;
         _appIcon = appIcon;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint
@@ -195,7 +196,8 @@ public class HistoryForm : Form
             col.Resizable = DataGridViewTriState.False;
         }
         _grid.AllowUserToResizeColumns = false;
-        _grid.CellDoubleClick += (s, e) => OpenSelectedLink();
+        _grid.CellDoubleClick += (s, e) => { if (e.RowIndex >= 0) OpenSelected(); };
+        _grid.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) { e.Handled = true; OpenSelected(); } };
         _grid.CellFormatting += (s, e) =>
         {
             // Date column is secondary information.
@@ -230,12 +232,12 @@ public class HistoryForm : Form
             Margin = new Padding(0)
         };
         var openLinkBtn = new RoundedButton { Kind = ButtonKind.Primary, Margin = new Padding(0, 0, 8, 0) };
-        openLinkBtn.Click += (s, e) => OpenSelectedLink();
+        openLinkBtn.Click += (s, e) => OpenSelected();
         _openLinkBtn = openLinkBtn;
         _recheckBtn = new RoundedButton { Kind = ButtonKind.Outline, Margin = new Padding(0, 0, 8, 0) };
         _recheckBtn.Click += (s, e) => { if (Selected is { } entry) _recheck(entry); };
         _quarantineBtn = new RoundedButton { Kind = ButtonKind.Outline, Margin = new Padding(0, 0, 8, 0) };
-        _quarantineBtn.Click += (s, e) => QuarantineSelected();
+        _quarantineBtn.Click += (s, e) => { if (Selected is { } entry) Quarantine.TryAdd(this, entry); };
         var clearBtn = new RoundedButton { Kind = ButtonKind.DangerOutline, Margin = new Padding(0) };
         clearBtn.Click += (s, e) =>
         {
@@ -247,7 +249,7 @@ public class HistoryForm : Form
                 LoadEntries();
             }
         };
-        Loc.Bind(openLinkBtn, "Open VirusTotal Report");
+        Loc.Bind(openLinkBtn, "Explain result");
         Loc.Bind(_recheckBtn, "Check again");
         Loc.Bind(_quarantineBtn, "Move to quarantine");
         Loc.Bind(clearBtn, "Clear History");
@@ -357,19 +359,7 @@ public class HistoryForm : Form
         e.Graphics!.DrawLine(pen, e.CellBounds.Left, e.CellBounds.Bottom - 1, e.CellBounds.Right, e.CellBounds.Bottom - 1);
     }
 
-    private void OpenSelectedLink()
-    {
-        if (_grid.SelectedRows.Count == 0) return;
-        var index = _grid.SelectedRows[0].Index;
-        if (index < 0 || index >= _entries.Count) return;
-        var entry = _entries[index];
-        if (string.IsNullOrWhiteSpace(entry.Link)) return;
-        try
-        {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(entry.Link) { UseShellExecute = true });
-        }
-        catch { /* ignore */ }
-    }
+    private void OpenSelected() { if (Selected is { } entry) _open(entry); }
 
     public void LoadEntries()
     {
@@ -406,45 +396,13 @@ public class HistoryForm : Form
     private HistoryEntry? Selected =>
         _grid.SelectedRows.Count > 0 && _grid.SelectedRows[0].Index is >= 0 and var i && i < _entries.Count ? _entries[i] : null;
 
-    /// <summary>What happened and what comes next, for scans without a verdict.</summary>
-    private static string? Explain(HistoryEntry e) => e.Status switch
-    {
-        "Error" or "NoKey" => TrayAppContext.FailureText(Enum.TryParse<VtFailure>(e.Failure, out var f) ? f : VtFailure.NoKey),
-        "Failed" => Loc.T("VirusTotal gave no usable answer. Use Check again to retry."),
-        "Pending" => Loc.T("VirusTotal is still analyzing it. The result will appear here by itself."),
-        "TooLarge" => Loc.T("The file is over VirusTotal's 650 MB limit."),
-        "Incomplete" => Loc.T("Nothing bad was found in what could be checked."),
-        "NothingInside" => Loc.T("The zip contains no programs or scripts to check."),
-        "NotUploaded" => Loc.T("VirusTotal has never seen this file, and you chose not to upload it."),
-        "Missing" => Loc.T("The file was moved or deleted before it could be checked."),
-        _ => null
-    };
-
-    private void QuarantineSelected()
-    {
-        if (Selected is not { } entry) return;
-        try
-        {
-            // Needs no confirmation: Restore undoes it.
-            var item = Quarantine.Add(entry.FullPath, entry.FileHash, entry.Tier, entry.Link);
-            HistoryStore.Update(entry.Id, x => { x.QuarantineId = item.Id; x.QuarantineFailed = false; });
-        }
-        catch (Exception ex)
-        {
-            Logger.Log($"Could not quarantine {entry.FullPath}: {ex.Message}");
-            MessageBox.Show(this, Loc.T("Could not move {0} to quarantine. Close it if it is open, then try again.", entry.FileName) + "\n\n" + ex.Message,
-                "VT Watcher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-    }
-
     private void UpdateDetails()
     {
         if (_detailsText == null) return;
         bool exists = Selected is { FullPath.Length: > 0 } s && File.Exists(s.FullPath);
-        _openLinkBtn.Enabled = !string.IsNullOrEmpty(Selected?.Link);
+        _openLinkBtn.Enabled = Selected != null;
         _recheckBtn.Enabled = exists;
-        _quarantineBtn.Enabled = exists && Selected!.FileHash.Length > 0
-            && Selected.ResolvedTier is VerdictTier.Malicious or VerdictTier.Suspicious or VerdictTier.LowConfidence;
+        _quarantineBtn.Enabled = exists && Quarantine.Offered(Selected!);
         if (Selected is not { } e)
         {
             _detailsText.Text = Loc.T("Select a scan above to see why it got its verdict (engine hits, community score, tags, YARA).");
@@ -453,14 +411,14 @@ public class HistoryForm : Form
         }
         _detailsText.ForeColor = Theme.Foreground;
         var sb = new System.Text.StringBuilder();
-        sb.AppendLine($"{e.FileName}  -  {e.VerdictText}");
+        sb.AppendLine($"{e.FileName}  -  {Advice.For(e).Headline}");
         if (e.QuarantineId.Length > 0)
             sb.AppendLine(Loc.T(Quarantine.Contains(e.QuarantineId) ? "In quarantine: it can't run." : "No longer in quarantine."));
         if (e.QuarantineFailed) sb.AppendLine(Loc.T("It could NOT be moved to quarantine and is still in its folder."));
         if (e.InnerFile.Length > 0) sb.AppendLine(Loc.T("Inside the zip: {0}", e.InnerFile));
         if (e.Locked) sb.AppendLine(Loc.T("This zip is password-protected, so its contents can't be checked. Malware is often sent this way."));
         else if (e.ItemsSkipped > 0) sb.AppendLine(Loc.T("Not everything could be checked. Items skipped: {0}", e.ItemsSkipped));
-        if (!e.HasTier && Explain(e) is { } explanation)
+        if (!e.HasTier && Advice.Explain(e) is { } explanation)
         {
             _detailsText.Text = sb.Append(explanation).ToString();
             return;

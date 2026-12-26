@@ -36,7 +36,7 @@ static class Tests
             RateLimiter.MaxPerWindow = 100000;
             foreach (var t in new Action[] { Baseline, NewFile, RenamedDownload, Refused, MovedFolder, CatchUp, Offline, BadKeyAndQuota, NoKey, SlowScan,
                 RestartKeepsQueue, FreshReportWithoutResults, NoEngineResult, FolderMissing, NewTypesDontUploadOldFiles, Scripts, Zips, LockedZip,
-                Large, TooLarge, Consent, QuarantineOff, QuarantineOn, QuarantineLocked, QuarantineChanged, Upgrade, Updates, KeyCheck, StillChecking, Unseen, Vendors, TwoFolders, DriveComesBack, KnownFrom11 }) Run(t);
+                Large, TooLarge, Consent, QuarantineOff, QuarantineOn, QuarantineLocked, QuarantineChanged, Upgrade, Updates, KeyCheck, StillChecking, Unseen, Vendors, TwoFolders, DriveComesBack, KnownFrom11, Origins, Background, Advices, Disguised }) Run(t);
             if (args.Length > 0) Screens(args[0]);
         }
         finally { try { Directory.Delete(Root, true); } catch { } }
@@ -559,6 +559,85 @@ static class Tests
         Check(Done.Count == 1, "without rescanning");
     }
 
+    static void Origins()
+    {
+        var signed = Environment.ProcessPath is { } p && FileOrigin.Read(p).Signature == SignatureState.Valid ? p : Path.Combine(Environment.GetEnvironmentVariable("DOTNET_ROOT") ?? @"C:\Program Files\dotnet", "dotnet.exe");
+        var o = FileOrigin.Read(signed);
+        Check(o.Signature == SignatureState.Valid && (o.Publisher is ".NET" or "Microsoft Corporation") && o.PublisherSince < DateTime.Now, $"valid signature read: {o}");
+        var bytes = File.ReadAllBytes(signed); bytes[bytes.Length / 2] ^= 0xFF;
+        var changed = Path.Combine(Dir, "changed.exe"); File.WriteAllBytes(changed, bytes);
+        Check(FileOrigin.Read(changed).Signature == SignatureState.Invalid, "a changed signed file is invalid");
+        Check(FileOrigin.Read(Put("plain.exe", "MZ nothing")).Signature == SignatureState.None, "unsigned");
+        Check(FileOrigin.Read(Put("a.zip", "x")).Signature == SignatureState.Unknown, "a zip can't be signed: says nothing");
+        string Site(string zone) { var f = Put("site.exe", "x"); File.WriteAllText(f + ":Zone.Identifier", zone); return FileOrigin.Read(f).Site; }
+        Check(Site("[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=https://github.com/a/b\r\nHostUrl=https://files.example.com/x?token=secret") == "github.com (files.example.com)", "page and file host, no address");
+        Check(Site("[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://user:pw@ex.org/x?token=secret") == "ex.org", "host only");
+        Check(Site("[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://\u0440aypal.com/x").StartsWith("xn--"), "look-alike letters are exposed");
+        Check(Site("[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=about:internet") == "", "no site");
+    }
+
+    static void Background()
+    {
+        Vt.Extra = "\"first_submission_date\":1700000000,\"unique_sources\":77,\"popular_threat_classification\":{\"suggested_threat_label\":\"trojan.x/y\"},"
+            + "\"signature_info\":{\"verified\":\"Signed\",\"signers\":\"Acme Ltd; Some CA\",\"signers details\":[{\"valid from\":\"02:36 PM 12/18/2025\"}]},";
+        Vt.Known[Sha("inner")] = (2, 70);
+        using var s = Go();
+        Zip("z.zip", ("tool.exe", "inner"));
+        Check(Wait(() => Done.Count == 1), "scanned");
+        var e = HistoryStore.Load().Single();
+        Check(e is { UniqueSources: 77, ThreatName: "trojan.x/y", Signature: SignatureState.Valid, Publisher: "Acme Ltd" } && e.FirstSubmitted?.Year == 2023 && e.PublisherSince == new DateTime(2025, 12, 18, 14, 36, 0), "background stored, inner program's signer from VirusTotal");
+        Vt.Extra = "\"first_submission_date\":\"soon\",\"unique_sources\":null,\"signature_info\":[],";
+        Vt.Known[Sha("odd")] = (0, 70);
+        Put("odd.exe", "odd");
+        Check(Wait(() => Done.Count == 2) && Done.Last().E.ResolvedTier == VerdictTier.Clean, "odd data never breaks a scan");
+    }
+
+    static HistoryEntry Case(VerdictTier tier, int days, int sources, SignatureState sig, int certDays, params string[] engines) => new()
+    {
+        Id = "c", Timestamp = DateTime.Now, FileName = "app.exe", Status = tier.ToString(), Tier = tier.ToString(), Total = 70, Malicious = engines.Length,
+        FirstSubmitted = DateTime.UtcNow.AddDays(-days), UniqueSources = sources, Signature = sig, Publisher = sig == SignatureState.Valid ? "Acme" : "",
+        PublisherSince = sig == SignatureState.Valid ? DateTime.Now.AddDays(-certDays) : null, EngineHits = engines.Select(n => new HistoryEngineHit { EngineName = n }).ToList()
+    };
+
+    static void Advices()
+    {
+        const SignatureState yes = SignatureState.Valid, no = SignatureState.None, broken = SignatureState.Invalid;
+        const VerdictTier C = VerdictTier.Clean, L = VerdictTier.LowConfidence, S = VerdictTier.Suspicious, M = VerdictTier.Malicious;
+        void Is(ToastKind kind, HistoryEntry e, string what) { var a = Advice.For(e); Check(a.Kind == kind && a.Reasons.Count > 0, $"{what}: got {a.Kind} '{a.Headline}'"); }
+        Is(ToastKind.Malicious, Case(M, 900, 9000, yes, 900, "Microsoft", "Kaspersky"), "DANGER stays DANGER, however well known and signed");
+        Is(ToastKind.LowConfidence, Case(S, 400, 900, yes, 400, "A", "B", "C", "D"), "old, common, signed, small engines only: probably false");
+        Is(ToastKind.Suspicious, Case(S, 8, 751, yes, 8), "new program signed with a new certificate");   // seen for real
+        Is(ToastKind.Suspicious, Case(S, 400, 900, yes, 8, "A", "B", "C", "D"), "a new certificate alone removes the benefit of the doubt");
+        Is(ToastKind.Suspicious, Case(S, 400, 900, no, 0, "A", "B", "C", "D"), "unsigned");
+        Is(ToastKind.Suspicious, Case(S, 400, 900, yes, 400, "Microsoft"), "one major engine is enough for doubt");
+        Is(ToastKind.LowConfidence, Case(L, 400, 900, no, 0, "A"), "one small engine");
+        Is(ToastKind.Suspicious, Case(L, 1, 1, no, 0, "A"), "one small engine, brand new, seen once");
+        Is(ToastKind.Suspicious, Case(L, 400, 900, broken, 0, "A"), "broken signature");
+        Is(ToastKind.Clean, Case(C, 400, 900, no, 0), "clean and known");
+        Is(ToastKind.Clean, Case(C, 4, 214, no, 0), "clean, recent but common");
+        Is(ToastKind.LowConfidence, Case(C, 0, 1, no, 0), "clean but never seen before");
+        Is(ToastKind.Suspicious, Case(C, 400, 900, broken, 0), "clean with a broken signature");
+        foreach (var lang in new[] { AppLanguage.French, AppLanguage.English })
+        {
+            Loc.SetMode(lang);
+            foreach (var status in new[] { "Clean", "Malicious", "TooLarge", "Pending", "NoKey", "Error", "Failed", "Incomplete", "NothingInside", "NotUploaded", "Missing", "", "odd" })
+            {
+                var a = Advice.For(new HistoryEntry { FileName = "x", Status = status, Total = 70 });
+                Check(a.Headline.Length > 0 && a.Action.Length > 0 && a.Kind != ToastKind.Clean == (status != "Clean"), $"{lang} '{status}' explained, never as clean");
+            }
+        }
+    }
+
+    static void Disguised()
+    {
+        Check(Advice.IsDisguised("invoice.pdf.exe") && Advice.IsDisguised("photo.jpg   .scr") && Advice.IsDisguised("invoice\u202Efdp.exe"), "disguised names");
+        Check(!Advice.IsDisguised("setup-1.2.exe") && !Advice.IsDisguised("report.pdf") && !Advice.IsDisguised("report.pdf.lnk") && !Advice.IsDisguised("a.min.js"), "normal names");
+        var e = Case(VerdictTier.Suspicious, 400, 900, SignatureState.Valid, 400, "A", "B", "C", "D"); e.FileName = "invoice.pdf.exe";
+        Check(Advice.For(e).Kind == ToastKind.Suspicious && Advice.For(e).Reasons[0].Sign == Sign.Bad, "a disguise removes the benefit of the doubt");
+        e = Case(VerdictTier.Clean, 400, 900, SignatureState.None, 0); e.FileName = "x.zip"; e.InnerFile = "docs/invoice.pdf.exe";
+        Check(Advice.For(e).Kind == ToastKind.Suspicious, "also inside a zip and without detections");
+    }
+
     // ---------- pictures ----------
 
     static void Screens(string outDir)
@@ -606,11 +685,30 @@ static class Tests
                     var body = scroll.Controls[0];
                     using var b = new Bitmap(body.Width, body.Height); body.DrawToBitmap(b, body.ClientRectangle); b.Save($"{outDir}/settings-body-{tag}.png");
                 });
-                using var his = new HistoryForm(icon, _ => { });
+                using var his = new HistoryForm(icon, _ => { }, _ => { });
                 Shot(his, $"{outDir}/history-{tag}.png", f => Buttons(f, "history " + tag));
-                using var small = new HistoryForm(icon, _ => { });
+                using var small = new HistoryForm(icon, _ => { }, _ => { });
                 small.Load += (s, e) => small.Size = small.MinimumSize;
                 Shot(small, $"{outDir}/history-min-{tag}.png", f => Buttons(f, "history minimum " + tag));
+                var danger = Case(VerdictTier.Malicious, 3, 40, SignatureState.None, 0, "Microsoft", "Kaspersky", "E3", "E4", "E5", "E6", "E7", "E8", "E9", "E10", "E11", "E12");
+                danger.FileName = "free-game.zip"; danger.InnerFile = "game/setup.exe"; danger.ThreatName = "trojan.agent/stealer"; danger.Site = "free-games.example"; danger.VotesMalicious = 4;
+                var doubt = Case(VerdictTier.Suspicious, 8, 751, SignatureState.Valid, 8); doubt.FileName = "new-tool_0.9.2_x64-setup.exe"; doubt.Publisher = "Example Technology Ltd"; doubt.Reputation = -10; doubt.VotesMalicious = 1; doubt.Site = "github.com (release-assets.githubusercontent.com)";
+                var fine = Case(VerdictTier.LowConfidence, 400, 900, SignatureState.Valid, 400, "Bkav"); fine.FileName = "tool.exe"; fine.Publisher = "Example Corp"; fine.Site = "example.com";
+                var clean = Case(VerdictTier.Clean, 0, 1, SignatureState.None, 0); clean.FileName = "my-first-app.exe";
+                foreach (var (name, entry) in new[] { ("danger", danger), ("doubt", doubt), ("fine", fine), ("clean", clean) })
+                {
+                    entry.FullPath = file; entry.FileHash = Sha("preview"); entry.Link = "https://x"; entry.Id = name;
+                    foreach (var min in new[] { false, true })
+                    {
+                        using var res = new ResultForm(icon, entry, _ => { }, () => { });
+                        if (min) res.Load += (s, e) => res.Size = res.MinimumSize;
+                        Shot(res, $"{outDir}/result-{name}{(min ? "-min" : "")}-{tag}.png", f =>
+                        {
+                            Buttons(f, $"result {name} {min} {tag}");
+                            Check(!All(f).OfType<ScrollPanel>().First().HorizontalScroll.Visible, $"result {name} {min} {tag}: no sideways scrolling");
+                        });
+                    }
+                }
                 using var q = new QuarantineForm(icon);
                 Shot(q, $"{outDir}/quarantine-{tag}.png", f => Buttons(f, "quarantine " + tag));
             }
@@ -654,6 +752,7 @@ sealed class FakeVt
     public volatile int Force, PollsUntilDone, AnalysisTotal, BigUploads, Requests;
     public (string Tag, string Page) Release;
     public readonly ConcurrentDictionary<string, byte[]> Files = new();
+    public volatile string Extra = "";   // more report attributes, ready for JSON
     int _polls;
 
     public FakeVt()
@@ -666,7 +765,7 @@ sealed class FakeVt
         _ = Task.Run(async () => { while (true) { var c = await _listener.GetContextAsync(); _ = Task.Run(() => Handle(c)); } });
     }
 
-    public void Reset() { Known.Clear(); Uploads.Clear(); Force = PollsUntilDone = BigUploads = Requests = _polls = 0; AnalysisTotal = 70; }
+    public void Reset() { Known.Clear(); Uploads.Clear(); Extra = ""; Force = PollsUntilDone = BigUploads = Requests = _polls = 0; AnalysisTotal = 70; }
 
     void Handle(HttpListenerContext c)
     {
@@ -695,7 +794,7 @@ sealed class FakeVt
             Reply(c, 200, $"{{\"data\":{{\"attributes\":{{\"status\":\"{(done ? "completed" : "queued")}\",{Stats("stats", "results", 0, AnalysisTotal)}}}}}}}");
         }
         else if (Known.TryGetValue(path["/files/".Length..], out var k))
-            Reply(c, 200, $"{{\"data\":{{\"attributes\":{{{Stats("last_analysis_stats", "last_analysis_results", k.Bad, k.Total)}}}}}}}");
+            Reply(c, 200, $"{{\"data\":{{\"attributes\":{{{Extra}{Stats("last_analysis_stats", "last_analysis_results", k.Bad, k.Total)}}}}}}}");
         else Reply(c, 404, "{}");
     }
 
