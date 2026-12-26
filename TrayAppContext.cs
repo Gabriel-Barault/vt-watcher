@@ -14,6 +14,7 @@ public class TrayAppContext : ApplicationContext
     private readonly List<(string File, VtFailure Failure)> _unchecked = new();
     private readonly System.Windows.Forms.Timer _uncheckedTimer = new() { Interval = 4000 };
     private readonly System.Windows.Forms.Timer _updateTimer = new() { Interval = 60_000 };
+    private readonly System.Windows.Forms.Timer _rulesTimer = new() { Interval = 3000 };
     private readonly HashSet<string> _asking = new();
     private readonly ToolStripItem _miUpdate;
     private Update? _update;
@@ -87,6 +88,7 @@ public class TrayAppContext : ApplicationContext
         _ = _ui.Handle;   // create the handle on this (UI) thread
         _scans.Finished += (e, manual) => OnUi(() => OnFinished(e, manual));
         _scans.NotChecked += (f, why) => OnUi(() => OnNotChecked(f, why));
+        _scans.LocalMatch += e => OnUi(() => OnLocalMatch(e));
         _scans.StillPending += f => OnUi(() => ShowBalloon(Loc.T("{0} scan pending", f),
             Loc.T("VirusTotal needs more time. You'll be told when the result is in."), ToastKind.Info));
         _scans.ConsentNeeded += (id, f) => OnUi(() => OnConsentNeeded(id, f));
@@ -105,6 +107,10 @@ public class TrayAppContext : ApplicationContext
         // First check after a minute, so it never competes with login; then daily.
         _updateTimer.Tick += async (s, e) => { _updateTimer.Interval = 24 * 60 * 60 * 1000; UpdateChecker.CleanUp(); await CheckForUpdateAsync(asked: false); };
         _updateTimer.Start();
+
+        // Hourly, but it only downloads when the rules are a week old or the last try failed.
+        _rulesTimer.Tick += (s, e) => { _rulesTimer.Interval = 60 * 60 * 1000; UpdateRules(); };
+        _rulesTimer.Start();
 
         if (updated) ShowBalloon("VT Watcher", Loc.T("Updated to version {0}.", UpdateChecker.CurrentText));
         if (showWindow || !_config.HasApiKey())
@@ -150,6 +156,7 @@ public class TrayAppContext : ApplicationContext
         {
             _config = AppConfig.Load();
             _scans.UpdateConfig(_config);
+            UpdateRules();
             ExplorerMenu.Apply(_config.ExplorerMenu);
             StartupEntry.Apply(_config.StartWithWindows);
             // A missing folder gets its own toast; don't claim to be watching.
@@ -219,7 +226,17 @@ public class TrayAppContext : ApplicationContext
         Application.Exit();
     }
 
+    private void UpdateRules() { if (_config.LocalRules) _ = Task.Run(() => YaraRules.UpdateAsync(asked: false)); }
+
     // ---------- scan events (UI thread) ----------
+
+    /// <summary>The final result later replaces this notification: same tag.</summary>
+    private void OnLocalMatch(HistoryEntry e)
+    {
+        _waitingFor.Remove(e.FileName);
+        ShowBalloon(Loc.T("Don't open {0} for now", e.FileName), string.Join(" ", YaraNames.Explain(e.LocalRules).Take(1)) + " " + Loc.T("VirusTotal has not answered yet."),
+            ToastKind.Suspicious, "result/" + e.Id, e.Id);
+    }
 
     private void OnFinished(HistoryEntry e, bool manual)
     {
@@ -231,31 +248,31 @@ public class TrayAppContext : ApplicationContext
             if (ShowBalloon(title, text, kind, target, e.Id, e.Link) && e.Unseen) HistoryStore.Update(e.Id, x => x.Notified = true);
         }
         var name = e.InnerFile.Length > 0 ? $"{e.FileName} > {Path.GetFileName(e.InnerFile)}" : e.FileName;
-        var reason = e.ReasonSummary;
+        var reason = Advice.Brief(e);
         if (e.HasTier)
         {
             switch (e.ResolvedTier)
             {
                 case VerdictTier.Malicious when e.QuarantineId.Length > 0:
-                    Toast(Loc.T("DANGER: {0}", name), Loc.T("Moved to quarantine, so it can't run. {0}.", reason), ToastKind.Malicious);
+                    Toast(Loc.T("DANGER: {0}", name), Loc.T("Moved to quarantine, so it can't run.") + " " + reason, ToastKind.Malicious);
                     break;
                 case VerdictTier.Malicious when e.QuarantineFailed:
-                    Toast(Loc.T("DANGER: {0}", name), Loc.T("DO NOT RUN IT. It could not be moved to quarantine. {0}.", reason), ToastKind.Malicious);
+                    Toast(Loc.T("DANGER: {0}", name), Loc.T("DO NOT RUN IT. It could not be moved to quarantine.") + " " + reason, ToastKind.Malicious);
                     break;
                 case VerdictTier.Malicious:
-                    Toast(Loc.T("DANGER: {0}", name), Loc.T("DO NOT RUN IT. {0}.", reason), ToastKind.Malicious);
+                    Toast(Loc.T("DANGER: {0}", name), Loc.T("DO NOT RUN IT.") + " " + reason, ToastKind.Malicious);
                     break;
                 case VerdictTier.Suspicious:
-                    Toast(Loc.T("Review recommended: {0}", name), $"{advice.Headline}. {reason}.", ToastKind.Suspicious);
+                    Toast(Loc.T("Review recommended: {0}", name), $"{advice.Headline}. {reason}", ToastKind.Suspicious);
                     break;
                 case VerdictTier.LowConfidence:
-                    Toast(Loc.T("Low-confidence flag: {0}", name), $"{advice.Headline}. {reason}.", advice.Kind);
+                    Toast(Loc.T("Low-confidence flag: {0}", name), $"{advice.Headline}. {reason}", advice.Kind);
                     break;
                 case VerdictTier.Clean when advice.Kind == ToastKind.Suspicious:   // no detection, but it hides what it is
                     Toast(Loc.T("Be careful: {0}", name), advice.Action, ToastKind.Suspicious);
                     break;
                 default:
-                    Toast(Loc.T("Clean: {0}", e.FileName), $"{reason}.", ToastKind.Clean);
+                    Toast(Loc.T("Clean: {0}", e.FileName), reason, ToastKind.Clean);
                     break;
             }
             return;

@@ -16,9 +16,11 @@ public class SettingsForm : Form
     private ThemedCheckBox _subfoldersCheck = null!;
     private ThemedCheckBox _extExe = null!;
     private ThemedCheckBox _extScripts = null!, _extIso = null!, _extZip = null!;
-    private ToggleSwitch _quarantine = null!, _explorerMenu = null!, _startup = null!;
+    private ToggleSwitch _rules = null!, _quarantine = null!, _explorerMenu = null!, _startup = null!;
     private readonly Func<(VerdictTier Tier, string Text)> _status;
     private StatusBadge _statusBadge = null!;
+    private Label _rulesState = null!;
+    private RoundedButton _rulesUpdate = null!;
     private readonly Dictionary<ThemeMode, RoundedButton> _themeButtons = new();
     private readonly Dictionary<AppLanguage, RoundedButton> _languageButtons = new();
 
@@ -184,8 +186,31 @@ public class SettingsForm : Form
 
         // ---------- Card 3: protection ----------
         var protectCard = new Card { Margin = new Padding(0, 0, 0, 12) };
-        protectCard.Controls.Add(ToggleRow("Quarantine dangerous files",
-            "Moves files rated DANGER to a safe place where they can't run.", out _quarantine));
+        protectCard.Controls.Add(ToggleRow("Malware rules on this PC",
+            "Also compares files with YARA Forge rules, even offline.", out _rules));
+        var stateRow = new TableLayoutPanel
+        {
+            ColumnCount = 2, RowCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Fill, Margin = new Padding(0, 8, 0, 0)
+        };
+        stateRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        stateRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _rulesState = Theme.MakeLabel("", TextRole.Muted);
+        _rulesState.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        _rulesState.Margin = new Padding(0);
+        _rulesUpdate = new RoundedButton { Kind = ButtonKind.Outline, Margin = new Padding(16, 0, 0, 0), Anchor = AnchorStyles.Right };
+        _rulesUpdate.Click += (s, e) => _ = Task.Run(() => YaraRules.UpdateAsync(asked: true));
+        stateRow.Controls.Add(_rulesState, 0, 0);
+        stateRow.Controls.Add(_rulesUpdate, 1, 0);
+        protectCard.Controls.Add(stateRow);
+        ShowRules();
+        void RulesChanged() { if (IsHandleCreated && !IsDisposed) try { BeginInvoke(ShowRules); } catch (InvalidOperationException) { } }   // background thread
+        YaraRules.Changed += RulesChanged;
+        FormClosed += (s, e) => YaraRules.Changed -= RulesChanged;
+
+        var quarantineRow = ToggleRow("Quarantine dangerous files",
+            "Moves files rated DANGER to a safe place where they can't run.", out _quarantine);
+        quarantineRow.Margin = new Padding(0, 16, 0, 0);
+        protectCard.Controls.Add(quarantineRow);
         var menuRow = ToggleRow("Right-click menu", "Adds \"Scan with VT Watcher\" to files in Explorer.", out _explorerMenu);
         menuRow.Margin = new Padding(0, 16, 0, 0);
         protectCard.Controls.Add(menuRow);
@@ -270,7 +295,7 @@ public class SettingsForm : Form
         Load += (s, e) => Fit();
         _fit = () => { if (IsHandleCreated) Fit(); };
 
-        void LanguageChanged() { UpdateStatus(); if (IsHandleCreated) Fit(); }   // text lengths differ
+        void LanguageChanged() { UpdateStatus(); ShowRules(); if (IsHandleCreated) Fit(); }   // text lengths differ
         Loc.Changed += LanguageChanged;
         FormClosed += (s, e) => Loc.Changed -= LanguageChanged;
     }
@@ -369,6 +394,14 @@ public class SettingsForm : Form
         UpdateThemeButtons();
     }
 
+    private void ShowRules()
+    {
+        if (IsDisposed) return;
+        _rulesState.Text = YaraRules.Describe();
+        _rulesUpdate.Text = Loc.T(YaraRules.Available ? "Update rules" : "Download now");
+        _rulesUpdate.Enabled = !YaraRules.Busy;
+    }
+
     public void UpdateStatus()
     {
         var (tier, text) = _status();
@@ -391,6 +424,7 @@ public class SettingsForm : Form
         _extScripts.Checked = FileTypes.Scripts.All(_config.Extensions.Contains);
         _extIso.Checked = FileTypes.DiscImages.All(_config.Extensions.Contains);
         _extZip.Checked = FileTypes.Zips.All(_config.Extensions.Contains);
+        _rules.Checked = _config.LocalRules;
         _quarantine.Checked = _config.QuarantineDangerous;
         _explorerMenu.Checked = _config.ExplorerMenu;
         _startup.Checked = _config.StartWithWindows && !StartupEntry.BlockedByUser();
@@ -442,6 +476,7 @@ public class SettingsForm : Form
         if (_extScripts.Checked) extensions.AddRange(FileTypes.Scripts);
         if (_extIso.Checked) extensions.AddRange(FileTypes.DiscImages);
         if (_extZip.Checked) extensions.AddRange(FileTypes.Zips);
+        _config.LocalRules = _rules.Checked;
         _config.QuarantineDangerous = _quarantine.Checked;
         _config.ExplorerMenu = _explorerMenu.Checked;
         _config.StartWithWindows = _startup.Checked;

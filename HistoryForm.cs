@@ -10,8 +10,7 @@ public class HistoryForm : Form
     private Label _totalNum = null!, _cleanNum = null!, _flaggedNum = null!, _uncheckedNum = null!;
     private RoundedButton _openLinkBtn = null!, _recheckBtn = null!, _quarantineBtn = null!;
     private readonly Action<HistoryEntry> _recheck, _open;
-    private DetailsPanel _details = null!;
-    private Label _detailsText = null!;
+    private ResultSummary _details = null!;
     private TableLayoutPanel _content = null!;
     private FlowLayoutPanel _stats = null!, _buttons = null!;
     private bool _shown;
@@ -66,13 +65,13 @@ public class HistoryForm : Form
 
     private Card StatCard(string caption, string role, out Label number)
     {
-        var card = new Card(new Padding(20, 16, 20, 16)) { Margin = new Padding(0, 0, 16, 0) };
+        var card = new Card(new Padding(20, 8, 20, 8)) { Margin = new Padding(0, 0, 16, 0) };
         var title = Theme.MakeLabel(caption, TextRole.Caps);
         Loc.Bind(title, caption);
         card.Controls.Add(title);
         number = Theme.MakeLabel("0", role);
         number.Font = Theme.FontStat;
-        number.Margin = new Padding(0, 4, 0, 0);
+        number.Margin = new Padding(0, 2, 0, 0);
         card.Controls.Add(number);
         return card;
     }
@@ -90,7 +89,7 @@ public class HistoryForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         Font = Theme.FontBody;
         ClientSize = new Size(980, 620);
-        MinimumSize = new Size(700, 480);
+        MinimumSize = new Size(700, 540);
 
         // The DPI-scaled default size can exceed the screen, which put the buttons behind the taskbar.
         Load += (s, e) =>
@@ -210,16 +209,8 @@ public class HistoryForm : Form
         content.Controls.Add(gridCard, 0, 1);
         _grid.SelectionChanged += (s, e) => UpdateDetails();
 
-        // ---------- details panel for the selected scan ("Why?") ----------
-        _details = new DetailsPanel
-        {
-            Dock = DockStyle.Fill,
-            Margin = new Padding(0, 0, 0, 16), Padding = new Padding(16, 12, 16, 12)
-        };
-        _detailsText = new Label { AutoSize = true, Location = new Point(16, 12), Font = Theme.FontBody };
-        _details.Controls.Add(_detailsText);
-        _details.Resize += (s, e) => _detailsText.MaximumSize = new Size(Math.Max(100,
-            _details.Width - _details.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth), 0);
+        // ---------- the selected scan at a glance ----------
+        _details = new ResultSummary { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 16) };
         content.Controls.Add(_details, 0, 2);
 
         // ---------- actions ----------
@@ -265,28 +256,23 @@ public class HistoryForm : Form
 
     /// <summary>
     /// The grid's row is the only Percent row, so it gets whatever the other rows leave over - on a short
-    /// window (high DPI, small screen) that was 0px and the history looked empty. Reserve room for the
-    /// header + 3 scans first: shrink the details panel (it scrolls), then drop the stat cards.
+    /// window (high DPI, small screen) that was 0px and the history looked empty. The summary has a fixed height;
+    /// if fewer than 2.5 scans would fit (half a row shows that the list goes on), the stat cards make room.
     /// </summary>
     private void FitRows()
     {
         if (!_shown || WindowState == FormWindowState.Minimized) return;
-        int line = Theme.FontBody.Height;
-        int detailsFull = (int)(line * 6.9) + 16;
-        int detailsMin = line * 2 + _details.Padding.Vertical + _details.Margin.Vertical;
+        int details = ResultSummary.NeededHeight + _details.Margin.Vertical;
         var card = _grid.Parent!;
-        int gridMin = _grid.ColumnHeadersHeight + _grid.RowTemplate.Height * 3
+        int gridMin = _grid.ColumnHeadersHeight + _grid.RowTemplate.Height * 5 / 2
             + card.Padding.Vertical + card.Margin.Vertical;
         int statsHeight = _stats.PreferredSize.Height + _stats.Margin.Vertical;
         int room = _content.ClientSize.Height - _content.Padding.Vertical
             - _buttons.PreferredSize.Height - _buttons.Margin.Vertical;
 
-        bool showStats = room - statsHeight >= gridMin + detailsMin;
-        if (showStats) room -= statsHeight;
-
         _content.SuspendLayout();
-        _stats.Visible = showStats;
-        _content.RowStyles[2].Height = Math.Clamp(room - gridMin, detailsMin, detailsFull);
+        _stats.Visible = room - statsHeight >= gridMin + details;
+        _content.RowStyles[2].Height = details;
         _content.ResumeLayout(true);
     }
 
@@ -398,71 +384,11 @@ public class HistoryForm : Form
 
     private void UpdateDetails()
     {
-        if (_detailsText == null) return;
+        if (_details == null) return;
         bool exists = Selected is { FullPath.Length: > 0 } s && File.Exists(s.FullPath);
         _openLinkBtn.Enabled = Selected != null;
         _recheckBtn.Enabled = exists;
         _quarantineBtn.Enabled = exists && Quarantine.Offered(Selected!);
-        if (Selected is not { } e)
-        {
-            _detailsText.Text = Loc.T("Select a scan above to see why it got its verdict (engine hits, community score, tags, YARA).");
-            _detailsText.ForeColor = Theme.MutedForeground;
-            return;
-        }
-        _detailsText.ForeColor = Theme.Foreground;
-        var sb = new System.Text.StringBuilder();
-        sb.AppendLine($"{e.FileName}  -  {Advice.For(e).Headline}");
-        if (e.QuarantineId.Length > 0)
-            sb.AppendLine(Loc.T(Quarantine.Contains(e.QuarantineId) ? "In quarantine: it can't run." : "No longer in quarantine."));
-        if (e.QuarantineFailed) sb.AppendLine(Loc.T("It could NOT be moved to quarantine and is still in its folder."));
-        if (e.InnerFile.Length > 0) sb.AppendLine(Loc.T("Inside the zip: {0}", e.InnerFile));
-        if (e.Locked) sb.AppendLine(Loc.T("This zip is password-protected, so its contents can't be checked. Malware is often sent this way."));
-        else if (e.ItemsSkipped > 0) sb.AppendLine(Loc.T("Not everything could be checked. Items skipped: {0}", e.ItemsSkipped));
-        if (!e.HasTier && Advice.Explain(e) is { } explanation)
-        {
-            _detailsText.Text = sb.Append(explanation).ToString();
-            return;
-        }
-        if (!e.HasTier)
-        {
-            sb.Append(Loc.T("Scanned before verdict tiers existed: only the engine counts were recorded (no community data)."));
-            _detailsText.Text = sb.ToString();
-            return;
-        }
-        sb.AppendLine(Loc.T("Why: {0}", VerdictClassifier.BuildReason(e.ResolvedTier, e.EngineHits.Select(h => h.EngineName).ToList(),
-            e.Total, e.Reputation, e.VotesMalicious, e.YaraRuleNames.Count, e.Tags)));
-        var none = Loc.T("none");
-        sb.AppendLine(Loc.T("Engine hits: {0}", e.EngineHits.Count == 0 ? none : string.Join("; ", e.EngineHits.Select(h =>
-            string.IsNullOrWhiteSpace(h.Result) ? h.EngineName : $"{h.EngineName} ({h.Result})"))));
-        sb.AppendLine(Loc.T("Community: score {0}, votes {1} malicious / {2} harmless", e.Reputation, e.VotesMalicious, e.VotesHarmless));
-        sb.Append(Loc.T("Tags: {0}", e.Tags.Count > 0 ? string.Join(", ", e.Tags) : none));
-        sb.Append("   |   " + Loc.T("YARA: {0}", e.YaraRuleNames.Count > 0 ? string.Join(", ", e.YaraRuleNames) : none));
-        _detailsText.Text = sb.ToString();
-    }
-}
-
-/// <summary>Bordered scrollable surface for the selected-scan details.</summary>
-internal class DetailsPanel : Panel, IThemed
-{
-    public DetailsPanel() { DoubleBuffered = true; AutoScroll = true; BackColor = Theme.Card; }
-
-    [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
-    private static extern int SetWindowTheme(IntPtr hwnd, string? appName, string? idList);
-
-    public void ApplyTheme()
-    {
-        BackColor = Theme.Card;
-        if (IsHandleCreated) SetWindowTheme(Handle, Theme.IsDark ? "DarkMode_Explorer" : null, null);
-        Invalidate();
-    }
-
-    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); ApplyTheme(); }
-    protected override void OnScroll(ScrollEventArgs se) { base.OnScroll(se); Invalidate(); }   // border is painted
-    protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); Invalidate(); }
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        base.OnPaint(e);
-        using var pen = new Pen(Theme.Border);
-        e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+        _details.Show(Selected);
     }
 }

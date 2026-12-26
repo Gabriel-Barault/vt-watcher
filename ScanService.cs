@@ -12,6 +12,7 @@ public class ScanItem
     public string? AnalysisId;
     public ScanResult? Result;
     public bool TooLarge;
+    public List<string> LocalRules = new();   // malware rules matched on this PC
 }
 
 public class ScanJob
@@ -29,7 +30,8 @@ public class ScanJob
     public int Attempts;
     public DateTime FirstSeen;
     public DateTime? UploadedAt;
-    public bool ToldNotChecked, ToldPending, ToldUploading;
+    public bool ToldNotChecked, ToldPending, ToldUploading, ToldLocal;
+    public bool LocalTried, LocalChecked;
 
     [System.Text.Json.Serialization.JsonIgnore] public DateTime Next;
     [System.Text.Json.Serialization.JsonIgnore] public bool Running;
@@ -74,6 +76,7 @@ public sealed class ScanService : IDisposable
     public event Action<HistoryEntry, bool>? Finished;
     public event Action<string, VtFailure>? NotChecked;      // file name; it stays queued
     public event Action<string>? Uploading;              // unknown to VirusTotal: the answer takes minutes, not seconds
+    public event Action<HistoryEntry>? LocalMatch;       // a malware rule matched and VirusTotal has no answer yet
     public event Action<string>? StillPending;
     public event Action<string, string>? ConsentNeeded;      // job id, file name
     public event Action? StateChanged;
@@ -369,6 +372,8 @@ public sealed class ScanService : IDisposable
                 await PrepareAsync(job, ct);
             }
 
+            await CheckLocallyAsync(job, ct);
+
             var key = _config.GetApiKeyPlain();
             if (job.Items.Count > 0 && string.IsNullOrWhiteSpace(key)) throw new VtException(VtFailure.NoKey, "no API key");
             var client = new VtClient(key);
@@ -406,6 +411,37 @@ public sealed class ScanService : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Fail(job, VtFailure.FileBusy, ex.Message); }
     }
 
+    /// <summary>Works offline and without a key, so it comes before anything that needs VirusTotal. A failure here never blocks the scan.</summary>
+    private async Task CheckLocallyAsync(ScanJob job, CancellationToken ct)
+    {
+        if (job.LocalTried || !_config.LocalRules || !YaraRules.Available || job.Items.Count == 0) return;
+        bool zip = job.Items[0].Entry != null;
+        var answer = await YaraEngine.AskAsync(new()
+        {
+            Rules = YaraRules.FilePath, File = job.Path, Entries = zip ? job.Items.Select(i => i.Entry!).ToList() : null
+        }, ct);
+        job.LocalTried = true;
+        if (answer != null && answer.Matches.Count == job.Items.Count)
+        {
+            job.LocalChecked = answer.Matches.All(m => m != null);
+            for (int i = 0; i < job.Items.Count; i++) job.Items[i].LocalRules = answer.Matches[i] ?? new();
+            foreach (var i in job.Items.Where(i => i.LocalRules.Count > 0))
+                Logger.Log($"{job.Path}{(i.Entry == null ? "" : " > " + i.Entry)} matches {string.Join(", ", i.LocalRules)}");
+        }
+        lock (_lock) SaveQueue();
+    }
+
+    /// <summary>VirusTotal will take a while, or can't be reached: warn now. True if there was something to say.</summary>
+    private bool TellLocal(ScanJob job, HistoryEntry entry)
+    {
+        if (entry.LocalRules.Count == 0) return false;
+        if (job.ToldLocal) return true;
+        job.ToldLocal = true;
+        HistoryStore.Upsert(entry);
+        LocalMatch?.Invoke(entry);
+        return true;
+    }
+
     /// <summary>False when the job was parked or ended instead of uploaded.</summary>
     private async Task<bool> UploadAsync(VtClient client, ScanJob job, ScanItem item, CancellationToken ct)
     {
@@ -423,6 +459,7 @@ public sealed class ScanService : IDisposable
         }
 
         using var file = new FileStream(job.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (TellLocal(job, NewEntry(job, "Pending"))) job.ToldUploading = true;
         if (!job.ToldUploading && !job.Manual)
         {
             job.ToldUploading = true;
@@ -527,6 +564,7 @@ public sealed class ScanService : IDisposable
             var entry = NewEntry(job, failure == VtFailure.NoKey ? "NoKey" : "Error");
             entry.Failure = failure.ToString();
             HistoryStore.Upsert(entry);
+            if (TellLocal(job, entry)) tell = false;   // more useful than "not checked"
         }
         lock (_lock) SaveQueue();
         RefreshState();
@@ -545,8 +583,11 @@ public sealed class ScanService : IDisposable
         RefreshState();
     }
 
+    private static ScanItem? Matched(ScanJob job) => job.Items.FirstOrDefault(i => i.LocalRules.Count > 0);
+
     private static HistoryEntry NewEntry(ScanJob job, string status) => new()
     {
+        LocalChecked = job.LocalChecked, LocalRules = Matched(job)?.LocalRules.ToList() ?? new(), InnerFile = Matched(job)?.Entry ?? "",
         Id = job.Id, Timestamp = DateTime.Now, FileName = System.IO.Path.GetFileName(job.Path), FullPath = job.Path,
         Status = status, FileHash = job.FileHash, Hash = job.Items.FirstOrDefault()?.Hash ?? "",
         Link = job.Items.Count > 0 ? ReportLink(job.Items[0].Hash) : "",
@@ -563,6 +604,11 @@ public sealed class ScanService : IDisposable
         if (status != "Missing" || job.Manual || job.ToldNotChecked)
         {
             var entry = NewEntry(job, status);
+            if (entry.LocalRules.Count > 0 && status != "Missing")   // VirusTotal has nothing to say, the rules on this PC do
+            {
+                entry.Status = entry.Tier = VerdictTier.Suspicious.ToString();
+                entry.ReasonSummary = VerdictClassifier.BuildReason(VerdictTier.Suspicious, Array.Empty<string>(), 0, 0, 0, 0, null, entry.LocalRules.Count);
+            }
             HistoryStore.Upsert(entry);
             Remove(job);
             Finished?.Invoke(entry, job.Manual);
@@ -573,10 +619,13 @@ public sealed class ScanService : IDisposable
     private void Finish(ScanJob job)
     {
         int unchecked_ = job.Skipped + job.Items.Count(i => i.TooLarge || i.Result is { Total: 0 });
-        var worst = job.Items.Where(i => i.Result is { Total: > 0 }).Select(i => (Item: i, Verdict: VerdictClassifier.Classify(i.Result!)))
-            .OrderByDescending(x => VerdictClassifier.Rank(x.Verdict.Tier)).ThenByDescending(x => x.Item.Result!.Hits.Count).FirstOrDefault();
+        var worst = job.Items.Where(i => i.Result is { Total: > 0 }).Select(i => (Item: i, Tier: VerdictClassifier.WithLocal(VerdictClassifier.Classify(i.Result!).Tier, i.Result!.Hits.Count, i.LocalRules.Count)))
+            .OrderByDescending(x => VerdictClassifier.Rank(x.Tier)).ThenByDescending(x => x.Item.Result!.Hits.Count).FirstOrDefault();
 
-        if (worst.Item == null)
+        // A match on something VirusTotal could not check outranks a mild verdict on the rest of the zip.
+        bool onlyLocal = job.Items.Any(i => i.LocalRules.Count > 0 && i.Result is not { Total: > 0 })
+            && (worst.Item == null || VerdictClassifier.Rank(worst.Tier) < VerdictClassifier.Rank(VerdictTier.Suspicious));
+        if (worst.Item == null || onlyLocal)
         {
             if (unchecked_ == 0)   // a zip without programs
             {
@@ -587,12 +636,13 @@ public sealed class ScanService : IDisposable
             return;
         }
 
-        var (item, verdict) = worst;
+        var (item, tier) = worst;
         var r = item.Result!;
-        var entry = NewEntry(job, verdict.Tier.ToString());
+        var entry = NewEntry(job, tier.ToString());
+        entry.LocalRules = item.LocalRules.ToList();
         entry.Malicious = r.Malicious; entry.Suspicious = r.Suspicious; entry.Total = r.Total;
         entry.Hash = r.Hash; entry.Link = ReportLink(r.Hash);
-        entry.ReasonSummary = verdict.ReasonSummary;
+        entry.ReasonSummary = VerdictClassifier.BuildReason(tier, r.Hits.Select(h => h.EngineName).ToList(), r.Total, r.Reputation, r.VotesMalicious, r.YaraHits, r.Tags, item.LocalRules.Count);
         entry.Reputation = r.Reputation; entry.VotesMalicious = r.VotesMalicious; entry.VotesHarmless = r.VotesHarmless;
         entry.Tags = r.Tags.ToList(); entry.YaraRuleNames = r.YaraRuleNames.ToList();
         entry.EngineHits = r.Hits.Select(h => new HistoryEngineHit { EngineName = h.EngineName, Result = h.Result }).ToList();
@@ -602,11 +652,11 @@ public sealed class ScanService : IDisposable
         if (item.Entry != null && r.Signer.Length > 0) (entry.Signature, entry.Publisher, entry.PublisherSince) = (SignatureState.Valid, r.Signer, r.SignerSince);
         entry.ItemsSkipped = unchecked_;
         // "Clean" would promise too much when part of the zip could not be looked at.
-        if (verdict.Tier == VerdictTier.Clean && unchecked_ > 0) entry.Status = "Incomplete";
-        else entry.Tier = verdict.Tier.ToString();
+        if (tier == VerdictTier.Clean && unchecked_ > 0) entry.Status = "Incomplete";
+        else entry.Tier = tier.ToString();
 
-        entry.Unseen = verdict.Tier == VerdictTier.Malicious;
-        if (verdict.Tier == VerdictTier.Malicious && _config.QuarantineDangerous)
+        entry.Unseen = tier == VerdictTier.Malicious;
+        if (tier == VerdictTier.Malicious && _config.QuarantineDangerous)
         {
             try { entry.QuarantineId = Quarantine.Add(job.Path, job.FileHash, entry.Tier, entry.Link).Id; }
             catch (Exception ex)
@@ -616,7 +666,7 @@ public sealed class ScanService : IDisposable
             }
         }
 
-        Logger.Log($"{job.Path} -> {entry.Status} ({verdict.ReasonSummary})");
+        Logger.Log($"{job.Path} -> {entry.Status} ({entry.ReasonSummary})");
         HistoryStore.Upsert(entry);
         Remove(job);
         Finished?.Invoke(entry, job.Manual);

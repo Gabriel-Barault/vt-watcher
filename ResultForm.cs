@@ -123,7 +123,7 @@ public class ResultForm : Form
         var reasons = advice.Reasons.ToList();
         if (_entry.QuarantineFailed) reasons.Insert(0, (Sign.Bad, Loc.T("It could NOT be moved to quarantine and is still in its folder.")));
         if (_entry.HasTier && _entry.ItemsSkipped > 0) reasons.Add((Sign.Careful, Loc.T("Not everything could be checked. Items skipped: {0}", _entry.ItemsSkipped)));
-        if (_entry.HasTier && _entry.FirstSubmitted == null) reasons.Add((Sign.Neutral, Loc.T("This scan was made by an older version. Use Check again for the full explanation.")));
+        if (_entry.HasTier && _entry.Total > 0 && _entry.FirstSubmitted == null) reasons.Add((Sign.Neutral, Loc.T("This scan was made by an older version. Use Check again for the full explanation.")));
         int row = 0;
         foreach (var (sign, text) in reasons)
         {
@@ -131,8 +131,8 @@ public class ResultForm : Form
             var mark = new Label
             {
                 AutoSize = true, Font = Theme.FontLabel, Tag = "keep", Margin = new Padding(0, 0, 8, 8),
-                Text = sign switch { Sign.Good => "\u2713", Sign.Careful => "!", Sign.Bad => "\u2715", _ => "\u2022" },
-                ForeColor = sign switch { Sign.Good => Theme.Accent, Sign.Careful => Theme.Warning, Sign.Bad => Theme.Destructive, _ => Theme.MutedForeground },
+                Text = Marks.Symbol(sign),
+                ForeColor = Marks.Color(sign),
                 AccessibleName = sign switch { Sign.Good => Loc.T("Good sign"), Sign.Careful => Loc.T("Be careful"), Sign.Bad => Loc.T("Bad sign"), _ => Loc.T("Information") }
             };
             var line = Wrapping(Theme.FontBody);

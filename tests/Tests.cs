@@ -19,6 +19,7 @@ static class Tests
     [STAThread]
     static int Main(string[] args)
     {
+        if (args is [YaraEngine.Argument]) { YaraEngine.Serve(); return 0; }   // the app starts itself again as a helper
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Directory.CreateDirectory(Root);
@@ -36,7 +37,8 @@ static class Tests
             RateLimiter.MaxPerWindow = 100000;
             foreach (var t in new Action[] { Baseline, NewFile, RenamedDownload, Refused, MovedFolder, CatchUp, Offline, BadKeyAndQuota, NoKey, SlowScan,
                 RestartKeepsQueue, FreshReportWithoutResults, NoEngineResult, FolderMissing, NewTypesDontUploadOldFiles, Scripts, Zips, LockedZip,
-                Large, TooLarge, Consent, QuarantineOff, QuarantineOn, QuarantineLocked, QuarantineChanged, Upgrade, Updates, KeyCheck, StillChecking, Unseen, Vendors, TwoFolders, DriveComesBack, KnownFrom11, Origins, Background, Advices, Disguised }) Run(t);
+                Large, TooLarge, Consent, QuarantineOff, QuarantineOn, QuarantineLocked, QuarantineChanged, Upgrade, Updates, KeyCheck, StillChecking, Unseen, Vendors, TwoFolders, DriveComesBack, KnownFrom11, Origins, Background, Advices, Disguised, RuleNames, RuleVerdicts, RuleScans, RulesDownload,
+                Glances /* last: a control on this thread makes .Wait() on async code hang */ }) Run(t);
             if (args.Length > 0) Screens(args[0]);
         }
         finally { try { Directory.Delete(Root, true); } catch { } }
@@ -638,12 +640,174 @@ static class Tests
         Check(Advice.For(e).Kind == ToastKind.Suspicious, "also inside a zip and without detections");
     }
 
+    static void Glances()
+    {
+        foreach (var lang in new[] { AppLanguage.French, AppLanguage.English })
+        {
+            Loc.SetMode(lang);
+            for (int i = 0; i < 3; i++) Check(Fact.For(Glance("x.exe", i)) is { Count: 5 } f && f.All(x => x.Caption.Length > 0 && x.Value.Length is > 0 and < 40 && !x.Value.Contains('{')), $"{lang} {i}: five short facts");
+        }
+        var argus = Fact.For(Glance("x.exe", 0));
+        Check(argus[0].Sign == Sign.Good && argus[1..].All(f => f.Sign == Sign.Careful), "doubts stand out: " + string.Join(", ", argus.Select(f => f.Value)));
+        Check(Fact.For(Glance("x.exe", 1)) is [{ Sign: Sign.Bad }, { Sign: Sign.Bad }, ..] d && d[0].Tip.StartsWith("Microsoft, Kaspersky"), "danger shows in red, big names first");
+        Check(Fact.For(Glance("x.exe", 2)).Count(f => f.Sign != Sign.Neutral) == 1, "a clean file stays quiet");
+        Check(Fact.For(new HistoryEntry { FileName = "old", Status = "Clean", Tier = "Clean", Total = 70 }).Count == 5, "older entries without details");
+        foreach (var lang in new[] { AppLanguage.French, AppLanguage.English })
+        {
+            Loc.SetMode(lang);
+            for (int i = 0; i < 3; i++)
+            {
+                var brief = Advice.Brief(Glance("x.exe", i));
+                Console.WriteLine($"  [{lang}] {brief}");
+                Check(brief.Length is > 20 and < 190 && brief.EndsWith('.') && !brief.Contains("YARA") && !brief.Contains("NSIS") && !brief.Contains('{'), $"{lang} {i}: notification is short and plain");
+            }
+        }
+        Check(Advice.Brief(Glance("x.exe", 1)).Contains("Microsoft"), "danger names the engines first");
+        Check(Advice.Brief(new HistoryEntry { FileName = "x", Status = "Suspicious", Tier = "Suspicious", LocalRules = { "MALPEDIA_Win_X1_Auto" } }).Contains("X1"), "a local match alone is explained");
+        using var s = new ResultSummary();
+        s.Show(null); s.Show(new HistoryEntry { FileName = "x", Status = "Error", Failure = "Offline" });
+        Check(s.AccessibleName!.Contains("VirusTotal can't be reached"), "no verdict: says why");
+    }
+
+    // ---------- malware rules on this PC ----------
+
+    const string Marker = "vt-watcher harmless test marker";
+    static byte[] RulesZip(string source, string name = "packages/core/yara-rules-core.yar")
+    {
+        using var ms = new MemoryStream();
+        using (var z = new ZipArchive(ms, ZipArchiveMode.Create, true)) { using var w = new StreamWriter(z.CreateEntry(name).Open()); w.Write(source); }
+        return ms.ToArray();
+    }
+    static readonly string TestRules = "import \"pe\"\nrule MALPEDIA_Win_Test_Family_Auto { strings: $a = \"" + Marker + "\" condition: $a }\nrule SIGNATURE_BASE_Never { condition: filesize == 1 and pe.is_pe }";
+    static void InstallRules() { Directory.CreateDirectory(YaraRules.Folder); File.WriteAllBytes(YaraRules.FilePath, RulesZip(TestRules)); }
+
+    static void RuleNames()
+    {
+        void Is(string rule, YaraNames.Kind kind, string name) { var r = YaraNames.Read(rule); Check(r.Kind == kind && r.Name == name, $"{rule}: got {r}"); }
+        Is("MALPEDIA_Win_Bit_Rat_Auto", YaraNames.Kind.Malware, "Bit Rat");
+        Is("MALPEDIA_Win_Cicada3301_Auto", YaraNames.Kind.Malware, "Cicada3301");
+        Is("DITEKSHEN_MALWARE_Win_Godzilla", YaraNames.Kind.Malware, "Godzilla");
+        Is("SEKOIA_Infostealer_Win_Whitesnake_Xor_Rc4_July12", YaraNames.Kind.Malware, "Whitesnake Xor Rc4");
+        Is("ARKBIRD_SOLG_RAN_Fuxsocy_May_2021_1", YaraNames.Kind.Malware, "Fuxsocy");
+        Is("SEKOIA_Tool_Sharpnbtscan_Strings", YaraNames.Kind.Tool, "Sharpnbtscan");
+        Is("SIGNATURE_BASE_HKTL_NET_GUID_AMSI_Handler", YaraNames.Kind.Tool, "AMSI Handler");
+        Is("ELCEEF_Suspicious_SFX", YaraNames.Kind.Other, "Suspicious SFX");
+        Is("SIGNATURE_BASE_SUSP_EXPL_LNX_CUPS_CVE_2024_47177_Sep24", YaraNames.Kind.Other, "SUSP EXPL LNX CUPS CVE 2024 47177 Sep24");
+        Is("FIREEYE_RT_Loader_Win_Generic_19", YaraNames.Kind.Other, "Loader Win Generic 19");
+        Is("odd", YaraNames.Kind.Other, "odd");
+        Check(YaraNames.Explain(new[] { "ELCEEF_Suspicious_SFX", "MALPEDIA_Win_A_Auto", "MALPEDIA_Win_B_Auto" }).ToList() is [var first, _] && first.Contains("A, B"), "malware first, grouped");
+    }
+
+    static void RuleVerdicts()
+    {
+        const VerdictTier C = VerdictTier.Clean, L = VerdictTier.LowConfidence, S = VerdictTier.Suspicious, M = VerdictTier.Malicious;
+        Check(VerdictClassifier.WithLocal(C, 0, 0) == C && VerdictClassifier.WithLocal(M, 9, 0) == M, "no match changes nothing");
+        Check(VerdictClassifier.WithLocal(C, 0, 5) == S, "matches alone: review, never DANGER");
+        Check(VerdictClassifier.WithLocal(L, 1, 1) == M && VerdictClassifier.WithLocal(M, 0, 1) == M, "with one engine: DANGER");
+        var e = Case(S, 400, 900, SignatureState.Valid, 400, "A", "B", "C", "D"); e.LocalRules.Add("MALPEDIA_Win_X_Auto");
+        Check(Advice.For(e).Kind == ToastKind.Suspicious, "a match removes the benefit of the doubt");
+        var c = Case(C, 400, 900, SignatureState.None, 0); c.LocalChecked = true;
+        Check(Advice.For(c).Reasons.Any(r => r.Sign == Sign.Neutral && r.Text.Contains("malware rules")), "no match is not a good sign");
+        foreach (var status in new[] { "Error", "NoKey", "Pending" })
+            Check(Advice.For(new HistoryEntry { FileName = "x", Status = status, Failure = "Offline", LocalRules = { "MALPEDIA_Win_X_Auto" } }).Kind == ToastKind.Suspicious, status + " with a match is a warning");
+    }
+
+    static void RuleScans()
+    {
+        InstallRules();
+        string bad = "one " + Marker, both = "two " + Marker;
+        Vt.Known[Sha(bad)] = (0, 70); Vt.Known[Sha(both)] = (1, 70); Vt.Known[Sha("fine")] = (0, 70);
+        var warned = new ConcurrentQueue<HistoryEntry>();
+        ScanService Start(AppConfig? c = null) { var x = Go(c); x.LocalMatch += warned.Enqueue; return x; }
+        HistoryEntry? Of(string name) => Done.Select(d => d.E).LastOrDefault(e => e.FileName == name);
+        var cfg = Cfg();
+        using (var s = Start(cfg))
+        {
+            Put("fine.exe", "fine");
+            Check(Wait(() => Of("fine.exe") != null, 20000) && Of("fine.exe") is { ResolvedTier: VerdictTier.Clean, LocalChecked: true, LocalRules.Count: 0 }, "no match: clean, marked as checked");
+            Put("bad é.exe", bad);
+            Check(Wait(() => Of("bad é.exe") != null, 20000) && Of("bad é.exe") is { ResolvedTier: VerdictTier.Suspicious } b && b.LocalRules.Single() == "MALPEDIA_Win_Test_Family_Auto", "match, no engine: review");
+            Put("both.exe", both);
+            Check(Wait(() => Of("both.exe") != null, 20000) && Of("both.exe")!.ResolvedTier == VerdictTier.Malicious, "match and one engine: DANGER");
+            Zip("mix.zip", ("readme.txt", "x"), ("ok.exe", "fine"), ("sub/bad.exe", bad));
+            Check(Wait(() => Of("mix.zip") != null, 20000) && Of("mix.zip") is { ResolvedTier: VerdictTier.Suspicious, InnerFile: "sub/bad.exe" }, "found inside a zip");
+            Check(warned.IsEmpty, "no early warning when VirusTotal answers at once");
+
+            Vt.AnalysisTotal = 0;   // VirusTotal ends without a result
+            Put("odd.exe", "three " + Marker);
+            Check(Wait(() => Of("odd.exe") != null, 20000) && Of("odd.exe") is { ResolvedTier: VerdictTier.Suspicious, Total: 0 } o && !o.VerdictText.Contains("0/0") && !o.ReasonSummary.Contains("0/0"), "VirusTotal has no result: the match still counts");
+            Check(warned.Count == 1 && warned.First().FileName == "odd.exe", "warned before the upload");
+            cfg.LocalRules = false;
+            Vt.Known[Sha("four " + Marker)] = (0, 70);
+            Put("off.exe", "four " + Marker);
+            Check(Wait(() => Of("off.exe") != null, 20000) && Of("off.exe") is { ResolvedTier: VerdictTier.Clean, LocalChecked: false }, "switched off: not used");
+        }
+        warned.Clear();
+        using (Start(Cfg("")))
+        {
+            Put("nokey.exe", "five " + Marker);
+            Check(Wait(() => warned.Count == 1, 20000) && NotChecked.IsEmpty && HistoryStore.Load().First(e => e.FileName == "nokey.exe").LocalRules.Count == 1, "works without a key, one warning instead of NOT CHECKED");
+        }
+        File.WriteAllText(YaraRules.FilePath, "broken");
+        Vt.Known[Sha("six")] = (0, 70);
+        using (Start()) { Put("six.exe", "six"); Check(Wait(() => Of("six.exe") != null, 20000) && Of("six.exe") is { ResolvedTier: VerdictTier.Clean, LocalChecked: false }, "broken rules never block a scan"); }
+    }
+
+    static void RulesDownload()
+    {
+        using var server = new HttpListener();
+        var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0); probe.Start(); int port = ((IPEndPoint)probe.LocalEndpoint).Port; probe.Stop();
+        var url = $"http://localhost:{port}"; server.Prefixes.Add(url + "/"); server.Start();
+        byte[] zip = RulesZip(TestRules); string? digest = null; string site = url; int downloads = 0, asks = 0;
+        _ = Task.Run(async () =>
+        {
+            while (server.IsListening)
+            {
+                HttpListenerContext c; try { c = await server.GetContextAsync(); } catch { return; }
+                byte[] reply;
+                if (c.Request.Url!.AbsolutePath.StartsWith("/repos/"))
+                {
+                    asks++;
+                    reply = Encoding.UTF8.GetBytes($"{{\"tag_name\":\"20261220\",\"assets\":[{{\"name\":\"yara-forge-rules-core.zip\",\"digest\":\"sha256:{digest ?? Convert.ToHexString(SHA256.HashData(zip)).ToLowerInvariant()}\",\"browser_download_url\":\"{site}/YARAHQ/yara-forge/releases/download/20261220/yara-forge-rules-core.zip\"}}]}}");
+                }
+                else { downloads++; reply = zip; }
+                c.Response.OutputStream.Write(reply); c.Response.Close();
+            }
+        });
+        YaraRules.ApiBase = YaraRules.SiteBase = url; YaraRules.MinRules = 2;
+        void Update(bool asked = false) => YaraRules.UpdateAsync(asked).Wait();
+        bool Left() => Directory.Exists(YaraRules.Folder) && Directory.GetFiles(YaraRules.Folder, "*.new").Length > 0;
+
+        digest = new string('0', 64); Update();
+        Check(!YaraRules.Available && YaraRules.Failed && !Left(), "wrong checksum refused");
+        digest = null; site = "https://evil.example"; Update();
+        Check(!YaraRules.Available && downloads == 1, "foreign address refused");
+        site = url; Update();
+        Check(YaraRules.Available && !YaraRules.Failed && YaraRules.Describe() == "2 rules, version of 2026-12-20", "installed: " + YaraRules.Describe());
+        Check(Directory.GetFiles(YaraRules.Folder, "*.yar").Length == 0, "never unpacked on disk");
+        int before = asks; Update();
+        Check(asks == before, "not asked again within a week");
+        before = downloads; Update(asked: true);
+        Check(downloads == before, "same version is not downloaded twice");
+        var good = File.ReadAllBytes(YaraRules.FilePath);
+        zip = RulesZip("rule only_one { condition: false }"); Update(asked: true);
+        Check(YaraRules.Failed && good.AsSpan().SequenceEqual(File.ReadAllBytes(YaraRules.FilePath)) && !Left(), "rules that don't work never replace good ones");
+        zip = RulesZip(TestRules + "\nrule Third { condition: false }"); Update(asked: true);
+        Check(!YaraRules.Failed && YaraRules.Describe().StartsWith("3 "), "update installed");
+        File.Delete(YaraRules.FilePath); before = asks; Update();
+        Check(asks == before && !YaraRules.Available, "removed by an antivirus: not fetched again every hour");
+        Update(asked: true);
+        Check(YaraRules.Available, "but on request");
+        server.Stop();
+    }
+
     // ---------- pictures ----------
 
     static void Screens(string outDir)
     {
         _case = 900;
         AppPaths.DataDir = Path.Combine(Root, "screens");
+        InstallRules(); JsonFile.Save(Path.Combine(YaraRules.Folder, "rules.json"), new YaraRules.Info { Tag = "20261220", Count = 5088 });
         Dir = Root;
         Directory.CreateDirectory(outDir);
         var hits = new List<HistoryEngineHit> { new() { EngineName = "Microsoft", Result = "Trojan:Win32/Test" }, new() { EngineName = "Kaspersky", Result = "HEUR:Trojan" } };
@@ -657,7 +821,12 @@ static class Tests
         }
         Add("notes.docx", "NotUploaded"); Add("locked.zip", "Incomplete", e => { e.Locked = true; e.ItemsSkipped = 1; });
         Add("driver-setup.exe", "Error", e => e.Failure = "Offline"); Add("tool.exe", "LowConfidence", e => e.EngineHits = new() { new() { EngineName = "Bkav" } });
-        Add("7zip-setup.exe", "Clean"); Add("free-game.zip", "Malicious", e => { e.EngineHits = hits; e.Malicious = 41; e.InnerFile = "game/setup.exe"; e.ItemsInside = 3; });
+        Add("7zip-setup.exe", "Clean"); Add("free-game.zip", "Malicious", e =>
+        {
+            var g = Glance("free-game.zip", 1);
+            e.EngineHits = g.EngineHits; e.Malicious = g.Malicious; e.InnerFile = g.InnerFile; e.ItemsInside = 3; e.LocalChecked = true; e.LocalRules = g.LocalRules;
+            e.FirstSubmitted = g.FirstSubmitted; e.UniqueSources = g.UniqueSources; e.Signature = g.Signature; e.VotesMalicious = g.VotesMalicious;
+        });
         foreach (var n in new[] { "free-game-crack.exe", "invoice_scan.scr" })
         {
             var p = Path.Combine(Root, n); File.WriteAllText(p, n); Quarantine.Add(p, Sha(n), "Malicious", "");
@@ -685,6 +854,13 @@ static class Tests
                     var body = scroll.Controls[0];
                     using var b = new Bitmap(body.Width, body.Height); body.DrawToBitmap(b, body.ClientRectangle); b.Save($"{outDir}/settings-body-{tag}.png");
                 });
+                foreach (var (n, en) in new[] { ("a-argus", Glance("new-tool_0.9.2_x64-setup.exe", 0)), ("b-danger", Glance("free-game.zip", 1)), ("c-clean", Glance("7zip-setup.exe", 2)), ("d-locked", new HistoryEntry { FileName = "photos.zip", Status = "Incomplete", Locked = true, ItemsSkipped = 1 }) })
+                    foreach (var w in new[] { 940, 640 })
+                    {
+                        using var host = new Form { ClientSize = new Size(w * 5 / 2, ResultSummary.NeededHeight) };
+                        var one = new ResultSummary { Dock = DockStyle.Fill }; host.Controls.Add(one); one.ApplyTheme(); one.Show(en);
+                        Shot(host, $"{outDir}/glance-{n}-{w}-{tag}.png", _ => { });
+                    }
                 using var his = new HistoryForm(icon, _ => { }, _ => { });
                 Shot(his, $"{outDir}/history-{tag}.png", f => Buttons(f, "history " + tag));
                 using var small = new HistoryForm(icon, _ => { }, _ => { });
@@ -695,7 +871,9 @@ static class Tests
                 var doubt = Case(VerdictTier.Suspicious, 8, 751, SignatureState.Valid, 8); doubt.FileName = "new-tool_0.9.2_x64-setup.exe"; doubt.Publisher = "Example Technology Ltd"; doubt.Reputation = -10; doubt.VotesMalicious = 1; doubt.Site = "github.com (release-assets.githubusercontent.com)";
                 var fine = Case(VerdictTier.LowConfidence, 400, 900, SignatureState.Valid, 400, "Bkav"); fine.FileName = "tool.exe"; fine.Publisher = "Example Corp"; fine.Site = "example.com";
                 var clean = Case(VerdictTier.Clean, 0, 1, SignatureState.None, 0); clean.FileName = "my-first-app.exe";
-                foreach (var (name, entry) in new[] { ("danger", danger), ("doubt", doubt), ("fine", fine), ("clean", clean) })
+                var rule = Case(VerdictTier.Suspicious, 2, 3, SignatureState.None, 0); rule.FileName = "photo-tool-setup.exe"; rule.LocalChecked = true; rule.LocalRules.Add("MALPEDIA_Win_Agent_Tesla_Auto");
+                clean.LocalChecked = true;
+                foreach (var (name, entry) in new[] { ("rule", rule), ("danger", danger), ("doubt", doubt), ("fine", fine), ("clean", clean) })
                 {
                     entry.FullPath = file; entry.FileHash = Sha("preview"); entry.Link = "https://x"; entry.Id = name;
                     foreach (var min in new[] { false, true })
@@ -712,6 +890,20 @@ static class Tests
                 using var q = new QuarantineForm(icon);
                 Shot(q, $"{outDir}/quarantine-{tag}.png", f => Buttons(f, "quarantine " + tag));
             }
+    }
+
+    static HistoryEntry Glance(string name, int which)
+    {
+        var e = which switch
+        {
+            0 => Case(VerdictTier.Suspicious, 5, 751, SignatureState.Valid, 8),
+            1 => Case(VerdictTier.Malicious, 3, 40, SignatureState.None, 0, "Microsoft", "Kaspersky", "E3", "E4", "E5", "E6", "E7", "E8", "E9", "E10", "E11", "E12"),
+            _ => Case(VerdictTier.Clean, 900, 9000, SignatureState.None, 0)
+        };
+        e.FileName = name; e.LocalChecked = true;
+        if (which == 0) { e.Publisher = "Example Technology Ltd"; e.VotesMalicious = 1; e.Reputation = -10; e.YaraRuleNames.Add("NSIS"); }
+        if (which == 1) { e.InnerFile = "game/setup.exe"; e.LocalRules.Add("MALPEDIA_Win_Agent_Tesla_Auto"); e.VotesMalicious = 4; }
+        return e;
     }
 
     static IEnumerable<Control> All(Control c) => c.Controls.Cast<Control>().SelectMany(x => All(x).Prepend(x));

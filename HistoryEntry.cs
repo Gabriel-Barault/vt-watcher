@@ -53,6 +53,10 @@ public class HistoryEntry
     public DateTime? PublisherSince { get; set; }      // start of the signing certificate
     public string Site { get; set; } = "";             // host only, never the full address
 
+    // Added in 1.6: malware rules matched on this PC, without VirusTotal.
+    public bool LocalChecked { get; set; }
+    public List<string> LocalRules { get; set; } = new();
+
     /// <summary>Effective tier: the stored Tier if valid, else derived from legacy Status. Never throws.</summary>
     [JsonIgnore]
     public VerdictTier ResolvedTier
@@ -89,6 +93,7 @@ public class HistoryEntry
                 {
                     case VerdictTier.Clean: return Loc.T("Clean ({0}/{1})", hits, Total);
                     case VerdictTier.LowConfidence: return Loc.T("Low confidence ({0}/{1})", hits, Total);
+                    case VerdictTier.Suspicious when Total == 0: return Loc.T("Review recommended");   // VirusTotal had no answer, a local rule did
                     case VerdictTier.Suspicious: return Loc.T("Review recommended ({0}/{1})", hits, Total);
                     case VerdictTier.Malicious: return Loc.T("DANGER ({0}/{1})", hits, Total);
                 }

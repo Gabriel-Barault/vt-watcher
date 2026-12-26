@@ -1,4 +1,4 @@
-﻿; VT Watcher installer (Inno Setup 6). Build it with installer\build.ps1.
+; VT Watcher installer (Inno Setup 6). Build it with installer\build.ps1.
 ; Per-user install: no admin rights, goes to %LOCALAPPDATA%\Programs\VT Watcher.
 #define AppName "VT Watcher"
 #define AppExe "VTWatcher.exe"
@@ -49,6 +49,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Files]
 Source: "..\publish\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; Comment: "{cm:AppComment}"

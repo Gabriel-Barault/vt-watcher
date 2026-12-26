@@ -33,6 +33,13 @@ public static class VerdictClassifier
         VerdictTier.Clean => 0, VerdictTier.LowConfidence => 1, VerdictTier.Suspicious => 2, VerdictTier.Malicious => 3, _ => -1
     };
 
+    /// <summary>
+    /// A rule matched on this PC always deserves a look, but one wrong rule must not raise a DANGER by itself:
+    /// that takes at least one antivirus engine that agrees.
+    /// </summary>
+    public static VerdictTier WithLocal(VerdictTier tier, int engineHits, int localRules) =>
+        localRules == 0 ? tier : Max(tier, engineHits > 0 ? VerdictTier.Malicious : VerdictTier.Suspicious);
+
     public static Verdict Classify(ScanResult r)
     {
         var hits = r.Hits ?? new List<EngineHit>();
@@ -68,10 +75,10 @@ public static class VerdictClassifier
     /// stored facts, so old scans follow a language switch.
     /// </summary>
     public static string BuildReason(VerdictTier tier, IReadOnlyCollection<string> hitEngines, int total,
-        int reputation, int votesMalicious, int yaraHits, IEnumerable<string>? tags)
+        int reputation, int votesMalicious, int yaraHits, IEnumerable<string>? tags, int localRules = 0)
     {
         int n = hitEngines.Count;
-        var reason = n == 0 ? Loc.T("0/{0} engines flagged", total)
+        var reason = total == 0 ? Loc.T("VirusTotal has no result") : n == 0 ? Loc.T("0/{0} engines flagged", total)
             : Loc.N(n, "1/{0} engines flagged", "{1}/{0} engines flagged", total, n);
         var major = MajorHits(hitEngines);
         if (major.Count > 0)
@@ -85,6 +92,7 @@ public static class VerdictClassifier
             parts.Add(Loc.N(votesMalicious, "{0} malicious community vote", "{0} malicious community votes", votesMalicious));
         if (yaraHits > 0)
             parts.Add(Loc.N(yaraHits, "{0} crowdsourced YARA match", "{0} crowdsourced YARA matches", yaraHits));
+        if (localRules > 0) parts.Add(Loc.N(localRules, "{0} malware rule matched on this PC", "{0} malware rules matched on this PC", localRules));
         var risky = (tags ?? Array.Empty<string>()).Where(RiskyTags.Contains).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (tier != VerdictTier.Clean && risky.Count > 0)
             parts.Add(Loc.N(risky.Count, "{0} cautionary tag ({1})", "{0} cautionary tags ({1})", risky.Count, string.Join(", ", risky)));

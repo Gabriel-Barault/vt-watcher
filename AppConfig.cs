@@ -17,6 +17,9 @@ public class AppConfig
     /// <summary>Move files with a DANGER verdict to quarantine automatically. Off unless the user turns it on.</summary>
     public bool QuarantineDangerous { get; set; }
 
+    /// <summary>Also match files against malware rules on this PC (see YaraRules).</summary>
+    public bool LocalRules { get; set; } = true;
+
     /// <summary>"Scan with VT Watcher" in the right-click menu of files.</summary>
     public bool ExplorerMenu { get; set; } = true;
 

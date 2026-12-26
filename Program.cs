@@ -14,6 +14,7 @@ internal static class Program
     [STAThread]
     static void Main(string[] args)
     {
+        if (args is [YaraEngine.Argument]) { YaraEngine.Serve(); return; }   // helper process, see YaraEngine
         bool startup = args.Contains("--startup"), quit = args.Contains("--quit");
         int at = Array.IndexOf(args, "--scan");
         string? scan = at >= 0 && at + 1 < args.Length ? args[at + 1] : null;

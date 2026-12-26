@@ -8,3 +8,4 @@ tests/obj/
 installer/signing-key/bin/
 installer/signing-key/obj/
 *.pem
+native/

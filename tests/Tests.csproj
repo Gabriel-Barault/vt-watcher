@@ -15,4 +15,12 @@
     <EmbeddedResource Include="..\Fonts\*.ttf" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="11.0.1" />
   </ItemGroup>
+  <!-- YARA-X, the engine behind the malware rules. Official build, fetched and checked by get-yara.ps1. -->
+  <ItemGroup>
+    <None Include="..\native\yara_x_capi.dll" Link="yara_x_capi.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="GetYara" BeforeTargets="BeforeBuild" Condition="!Exists('..\native\yara_x_capi.dll')">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\installer\get-yara.ps1&quot;" />
+  </Target>
+
 </Project>

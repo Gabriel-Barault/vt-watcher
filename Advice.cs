@@ -9,7 +9,8 @@ public enum Sign { Good, Neutral, Careful, Bad }
 /// </summary>
 public sealed record Advice(ToastKind Kind, string Headline, string Action, List<(Sign Sign, string Text)> Reasons)
 {
-    private const int NewDays = 14, EstablishedDays = 30, FewSources = 10, ManySources = 50;
+    public const int NewDays = 14;
+    private const int EstablishedDays = 30, FewSources = 10, ManySources = 50;
 
     public static Advice For(HistoryEntry e)
     {
@@ -21,6 +22,12 @@ public sealed record Advice(ToastKind Kind, string Headline, string Action, List
         if (!e.HasTier)
         {
             why.AddRange(Origin(e));
+            why.AddRange(Local(e));
+            if (e.LocalRules.Count > 0)   // no answer from VirusTotal yet, but this PC already has one
+            {
+                if (Explain(e) is { } state) why.Add((Sign.Neutral, state));
+                return new(ToastKind.Suspicious, Loc.T("Don't open it for now"), Loc.T("It matches a malware rule. Wait for the VirusTotal result, or delete the file if you don't need it."), why);
+            }
             var text = Explain(e) ?? Loc.T("Only the number of detections was recorded for this older scan.");
             return e.Status switch
             {
@@ -41,8 +48,10 @@ public sealed record Advice(ToastKind Kind, string Headline, string Action, List
         bool established = age >= EstablishedDays && e.UniqueSources >= ManySources;
         var major = VerdictClassifier.MajorHits(e.EngineHits.Select(h => h.EngineName));
 
+        if (e.LocalRules.Count > 0) why.AddRange(Local(e));   // the main reason comes first
         // What the antivirus engines say.
-        if (hits == 0) why.Add((Sign.Good, Loc.T("None of the {0} antivirus engines flags it.", e.Total)));
+        if (e.Total == 0) why.Add((Sign.Careful, Loc.T("VirusTotal could not check it.")));
+        else if (hits == 0) why.Add((Sign.Good, Loc.T("None of the {0} antivirus engines flags it.", e.Total)));
         else
         {
             var bad = e.ResolvedTier is VerdictTier.Malicious || major.Count > 0;
@@ -51,6 +60,7 @@ public sealed record Advice(ToastKind Kind, string Headline, string Action, List
                     : Loc.T("None of the big names does, and small ones raise more false alarms."))));
         }
         if (e.ThreatName.Length > 0 && hits > 0) why.Add((e.ResolvedTier == VerdictTier.Malicious ? Sign.Bad : Sign.Careful, Loc.T("Name given to the threat: {0}.", e.ThreatName)));
+        if (e.LocalRules.Count == 0) why.AddRange(Local(e));
         if (e.VotesMalicious > 0 || e.Reputation < 0) why.Add((Sign.Careful, Loc.T("People on VirusTotal reported it as harmful.")));
         if (e.YaraRuleNames.Count > 0 && e.ResolvedTier != VerdictTier.Clean)
             why.Add((Sign.Careful, Loc.T("It matches detection rules written by researchers: {0}.", string.Join(", ", e.YaraRuleNames.Distinct().Take(3)))));
@@ -75,9 +85,11 @@ public sealed record Advice(ToastKind Kind, string Headline, string Action, List
                     : Loc.T("Move it to quarantine or delete it. If you already opened it, run a full scan with Windows Security."), why);
 
             case VerdictTier.Suspicious:
-                if (established && major.Count == 0 && !disguised && e.Signature == SignatureState.Valid && !IsYoung(e))
+                if (established && e.LocalRules.Count == 0 && major.Count == 0 && !disguised && e.Signature == SignatureState.Valid && !IsYoung(e))
                     return new(ToastKind.LowConfidence, Loc.T("Probably a false alarm"),
                         Loc.T("It has been around for a while and its publisher is known. Open it only if you got it from the official site."), why);
+                if (e.LocalRules.Count > 0)
+                    return new(ToastKind.Suspicious, Loc.T("Don't open it"), Loc.T("It matches a malware rule. Delete it, or ask someone you trust before opening it."), why);
                 return new(ToastKind.Suspicious, Loc.T("Don't open it for now"), isNew
                     ? Loc.T("It is too new to be sure. Wait a day or two, then use Check again: antivirus engines will know more.")
                     : Loc.T("There are real doubts about this file. Ask someone who knows, or get the program from its official site."), why);
@@ -99,7 +111,35 @@ public sealed record Advice(ToastKind Kind, string Headline, string Action, List
         }
     }
 
-    private static bool IsYoung(HistoryEntry e) => e.PublisherSince is { } since && (e.Timestamp - since).TotalDays < EstablishedDays;
+    /// <summary>
+    /// For notifications: the one or two strongest reasons, in full sentences. Scores, tags and rule names stay out.
+    /// </summary>
+    public static string Brief(HistoryEntry e)
+    {
+        int hits = e.EngineHits.Count;
+        if (e.HasTier && e.ResolvedTier == VerdictTier.Clean) return Loc.T("None of the {0} antivirus engines flags it.", e.Total);
+        var why = new List<string>();
+        if (hits > 0)
+        {
+            var major = VerdictClassifier.MajorHits(e.EngineHits.Select(h => h.EngineName));
+            why.Add(Loc.N(hits, "{0} of {1} antivirus engines flags it.", "{0} of {1} antivirus engines flag it.", hits, e.Total)
+                + (major.Count > 0 ? " " + Loc.T("Among them: {0}.", string.Join(", ", major.Take(2))) : ""));
+        }
+        if (e.LocalRules.Count > 0) why.Add(YaraNames.Explain(e.LocalRules).First());
+        else if (e.YaraRuleNames.Count > 0) why.Add(Loc.T("It matches a rule for suspicious files."));
+        if (e.VotesMalicious > 0 || e.Reputation < 0) why.Add(Loc.T("People on VirusTotal reported it as harmful."));
+        if (why.Count == 0 && e.Total == 0) why.Add(Loc.T("VirusTotal could not check it."));
+        return string.Join(" ", why.Take(2));
+    }
+
+    private static IEnumerable<(Sign, string)> Local(HistoryEntry e)
+    {
+        foreach (var text in YaraNames.Explain(e.LocalRules)) yield return (e.ResolvedTier == VerdictTier.Malicious ? Sign.Bad : Sign.Careful, text);
+        // Never a good sign: the rules know old malware, not everything.
+        if (e.LocalChecked && e.LocalRules.Count == 0) yield return (Sign.Neutral, Loc.T("It matches none of the malware rules on this PC."));
+    }
+
+    public static bool IsYoung(HistoryEntry e) => e.PublisherSince is { } since && (e.Timestamp - since).TotalDays < EstablishedDays;
 
     private static IEnumerable<(Sign, string)> Origin(HistoryEntry e)
     {

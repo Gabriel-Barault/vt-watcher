@@ -1,4 +1,4 @@
-﻿# Publishes the app and builds dist\VTWatcher-Setup.exe.
+# Publishes the app and builds dist\VTWatcher-Setup.exe.
 # Needs the .NET 9 SDK and Inno Setup 6 (winget install JRSoftware.InnoSetup).
 # For a new release, raise <Version> in VTWatcherApp.csproj first.
 $ErrorActionPreference = 'Stop'
@@ -9,6 +9,7 @@ $dotnet = @((Get-Command dotnet -ErrorAction SilentlyContinue).Source, "$env:USE
 $iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") |
     Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $dotnet) { throw '.NET 9 SDK not found.' }
+& "$PSScriptRoot\get-yara.ps1"
 if (-not $iscc) { throw 'Inno Setup 6 not found: winget install JRSoftware.InnoSetup' }
 
 & $dotnet publish "$root\VTWatcherApp.csproj" -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true `

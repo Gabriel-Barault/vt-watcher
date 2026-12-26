@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>VTWatcher</AssemblyName>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>1.5.0</Version>
+    <Version>1.6.0</Version>
     <!-- "owner/name" of the PUBLIC GitHub repo whose releases announce updates. Empty = no update check. -->
     <UpdateRepo>Gabriel-Barault/vt-watcher</UpdateRepo>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
@@ -36,5 +36,13 @@
     <EmbeddedResource Include="vt_icon.png" />
     <EmbeddedResource Include="Fonts\*.ttf" />
   </ItemGroup>
+
+  <!-- YARA-X, the engine behind the malware rules. Official build, fetched and checked by get-yara.ps1. -->
+  <ItemGroup>
+    <None Include="native\yara_x_capi.dll" Link="yara_x_capi.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="GetYara" BeforeTargets="BeforeBuild" Condition="!Exists('native\yara_x_capi.dll')">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\installer\get-yara.ps1&quot;" />
+  </Target>
 
 </Project>
